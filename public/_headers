@@ -91,6 +91,16 @@
 # CSP is derived from what the app ACTUALLY loads (verified by inspecting the
 # built bundle and src/), not from a template: every allowance below names a real
 # origin or a real inline construct, and the notes say why each is safe.
+#
+# THE `/*` LINE BELOW IS LOAD-BEARING. Netlify attaches a block's headers to the
+# most recent PATH line above them; a block of headers with no path line after
+# the previous block is silently appended to THAT block. This line was missing,
+# so every header below was being attached to `/site.webmanifest` (the previous
+# path) instead of `/*` — verified against the live site: `/` and every route
+# returned no Content-Security-Policy at all, so the whole app was shipping with
+# its security headers absent while /site.webmanifest carried them.
+/*
+
 Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://res.cloudinary.com; media-src 'self' blob: https://res.cloudinary.com; connect-src 'self' https://k1weekly-server.onrender.com https://api.ipify.org https://res.cloudinary.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
 #
 # Why each directive is set the way it is:

@@ -278,24 +278,43 @@ export function classifyLowPower({
 // GPU class on the web. Returns null when WebGL is unavailable (some locked-down
 // browsers), so classifyLowPower can fall back to the other signals.
 //
-// The context is created with `failIfMajorPerformanceCaveat: false` and then
-// explicitly disposed, because we do not want to hold a GL context open just to
-// ask its name — that would itself cost memory on the devices we are protecting.
+// NO EXPLICIT CONTEXT DESTRUCTION. This used to call
+// `getExtension('WEBGL_lose_context').loseContext()` to dispose of the probe
+// context immediately, which is technically tidier but puts two console
+// warnings on EVERY page load, and both look like faults to anyone reading the
+// console (teachers, and us when debugging a real problem):
+//
+//   "WEBGL_debug_renderer_info is deprecated in Firefox and will be removed."
+//   "WebGL context was lost."
+//
+// The second one is literally what loseContext() is *for*, but it reads as a
+// crash. Dropping the call costs nothing real: the probe canvas is small, is
+// never attached to the document, and is handed to the garbage collector as
+// soon as this function returns, which frees the context. `powerPreference:
+// 'low-power'` also keeps it off the discrete GPU on laptops that have one.
+//
+// The renderer name is read through whichever path the browser actually
+// supports: UNMASKED_RENDERER_WEBGL when available, otherwise the plain
+// RENDERER string (Firefox's non-deprecated path).
 function detectGpu() {
   if (typeof document === 'undefined') return null;
   try {
     const canvas = document.createElement('canvas');
     const gl =
-      canvas.getContext('webgl') ||
-      canvas.getContext('experimental-webgl');
+      canvas.getContext('webgl', { powerPreference: 'low-power' }) ||
+      canvas.getContext('experimental-webgl', { powerPreference: 'low-power' });
     if (!gl) return null;
+    let renderer = null;
     const info = gl.getExtension('WEBGL_debug_renderer_info');
-    const renderer = info
-      ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL)
-      : gl.getParameter(gl.RENDERER);
-    const ext = gl.getExtension('WEBGL_lose_context');
-    if (ext) ext.loseContext();
-    return typeof renderer === 'string' ? renderer : null;
+    if (info) {
+      renderer = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+    }
+    if (typeof renderer !== 'string' || !renderer) {
+      // Firefox returns a useful name from RENDERER and flags the debug
+      // extension as deprecated, so prefer this when the first read is empty.
+      renderer = gl.getParameter(gl.RENDERER);
+    }
+    return typeof renderer === 'string' && renderer ? renderer : null;
   } catch {
     return null;
   }

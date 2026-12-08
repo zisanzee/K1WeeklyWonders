@@ -80,7 +80,7 @@
 # ---------------------------------------------------------------------------
 # WHEN UPSTREAM IS FIXED, OR WHEN YOU DISABLE THE PLUGIN IN THE UI
 # ---------------------------------------------------------------------------
-# Delete the [[plugins]] block below. Nothing else here depends on it. The
+# Delete the first [[plugins]] block below. Nothing else here depends on it. The
 # correct upstream patch is one of:
 #   - `targetSelectors.flat().filter(Boolean).join(',')`, or
 #   - forwarding a default `selector` in the plugin's critical.generate() call.
@@ -97,3 +97,48 @@ fileFilter = ["!*.html"]
 # Kept explicit rather than relying on the default, so "match nothing, do
 # nothing" is obvious at a glance.
 directoryFilter = ["!node_modules"]
+
+# ---------------------------------------------------------------------------
+# netlify-plugin-minify-html — disabled
+# ---------------------------------------------------------------------------
+# This one is NOT broken upstream, but here it was the direct cause of the
+# unstyled production homepage, so it is switched off until it is moved into
+# Vite (see below).
+#
+# WHAT IT DID TO US
+# -----------------
+# Its onPostBuild minified HTML *in place*, and the resulting deploys served
+# BOTH stylesheets as `200 text/css` with a CONTENT-LENGTH OF 0 — i.e. an empty
+# body cached `immutable` for a year:
+#
+#   /assets/index-BOtOOn7a.css        -> 200, 0 bytes, ct text/css
+#   /assets/4yearsoflove-CSSwj4eA.css -> 200, 0 bytes, ct text/css
+#
+# Every JS chunk in the same deploy was intact, /logo.png was intact, and a URL
+# that does NOT exist returned the 14 KB HTML fallback — so the two CSS files
+# were genuinely empty on disk, not missing and not the SPA fallback. With the
+# stylesheet empty the JS still runs, which is exactly the reported symptom:
+# layout gone, snow canvas and raw icons stacked top-left on a dark background.
+#
+# The plugin writes with `input = dist/**/*.html` and `output = '$1.html'`, so a
+# non-matching path can be written as an EMPTY file. This repo has multiple HTML
+# documents (index.html plus Vite's per-chunk pages), which is the situation that
+# pattern mishandles. The fix is not to configure around it: HTML minification
+# belongs in the build (where the filename→output mapping is exact), not in a
+# post-build plugin rewriting the publish directory.
+#
+# DRY-RUN CHECK BEFORE RE-ENABLING: deploy, then confirm every CSS URL referenced
+# by index.html returns a non-zero body before trusting it again.
+#
+# NOTE: this block must be ADDED to the UI-installed plugin. If a build logs
+# "[MISSING]" for `netlify-plugin-minify-html`, remove this block (the plugin is
+# not installed), or add it to devDependencies and install it file-based.
+# ---------------------------------------------------------------------------
+
+[[plugins]]
+package = "netlify-plugin-minify-html"
+
+[plugins.inputs]
+# Empty context list => the plugin returns immediately with
+# "Not minifiying HTML in the context: production" and touches nothing.
+contexts = []
