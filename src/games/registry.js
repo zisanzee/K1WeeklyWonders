@@ -51,6 +51,9 @@
 
 export const GAME_REGISTRY = [
   {
+    // `key`, `slug`, `route` and `progressKey` are IDENTITY and never change.
+    // The game was rebuilt on Phaser (GamePage.jsx) but kept the same identity,
+    // so saved play sessions and existing unlock rows still resolve.
     key: '1',
     slug: 'count-and-win',
     route: '/47182',
@@ -67,7 +70,7 @@ export const GAME_REGISTRY = [
       gradient: 'linear-gradient(135deg, #8FECCB 0%, #36D4B3 55%, #18B79D 100%)',
       ring: 'ring-[#D7FFF3]',
     },
-    load: () => import('@/games/count-and-win/Game'),
+    load: () => import('@/games/count-and-win/GamePage'),
   },
   {
     key: '2',

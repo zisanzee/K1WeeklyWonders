@@ -26,8 +26,8 @@ src/games/<slug>/
   `StartScene.js`, `levels.js`, `assets.js`, …). `GamePage.jsx` is the page
   chrome; the scenes are the game. Copy an existing one as a starting point —
   [`feed-me-shapes`](../src/games/feed-me-shapes/GamePage.jsx) is a good Phaser
-  template and [`count-and-win`](../src/games/count-and-win/Game.jsx) is a good
-  React one.
+  template and [`count-and-win`](../src/games/count-and-win/GamePage.jsx) is a
+  good example of drag-and-drop on the canvas.
 
 Import everything with the `@/` alias (`@/ui/cn`, `@/auth/NameGate`, …). Relative
 imports are only for files inside the same game folder.

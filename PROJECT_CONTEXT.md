@@ -84,10 +84,9 @@ Scripts: `dev`, `build`, `lint`, `preview`.
     ├── games/                  # registry.js  ← THE game list (drives routes + catalogue)
     │   ├── gameAccess.js       # unlock store (re-exports the catalogue)
     │   ├── gameIcons.js        # optional per-game card icon map
-    │   ├── count-and-win/      # React games: a single Game.jsx
-    │   ├── comparing-quantities/ · which-number/
-    │   ├── making-splitting-groups/ · part-part-whole/
-    │   └── number-pop/ · compare-dice-dominoes/ · mama-birds-eggs/
+    │   ├── comparing-quantities/ · part-part-whole/   # React games: Game.jsx
+    │   └── count-and-win/ · which-number/ · making-splitting-groups/
+    │       number-pop/ · compare-dice-dominoes/ · mama-birds-eggs/
     │       pizza-order/ · pollys-treasure-quest/ · feed-me-shapes/
     │       game-11/            # Phaser games: GamePage.jsx + scenes
     ├── pages/                  # BetaHome (+css) · GameAccessPanel · StatsPanel ·
