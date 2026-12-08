@@ -3,6 +3,43 @@
 # ---------------------------------------------------------------------------
 # WHY THIS FILE EXISTS AT ALL (it did not before — everything was UI-only)
 # ---------------------------------------------------------------------------
+#
+# ===========================================================================
+# THE HOMEPAGE-BREAKING BUG AND ITS FIX
+# ===========================================================================
+# In production BOTH stylesheets were served as `200 text/css` with
+# Content-Length: 0, cached `immutable` for a year, while every JS chunk in the
+# same deploy was intact:
+#
+#   /assets/index-<hash>.css        -> 200, 0 bytes, ct text/css
+#   /assets/4yearsoflove-<hash>.css -> 200, 0 bytes, ct text/css
+#   /assets/index-<hash>.js         -> 200, 296803 bytes
+#
+# A URL that genuinely does not exist returns the 14 KB HTML fallback, so these
+# files were not missing — they were present and EMPTY. With the stylesheet empty
+# the JS still runs, which is the exact symptom: no layout, raw icons stacked at
+# the top-left on a dark background, snow canvas still animating.
+#
+# Both filenames are the correct content-hashes of the REAL files, so the bytes
+# were right when Vite wrote them and something emptied them afterwards.
+#
+# THE CAUSE: `fileFilter = ["!*.html"]` on the inline-critical-css plugin below.
+# That value reads like "everything except HTML", but it is a NEGATION that
+# matches every non-HTML file — 88 of them, including both stylesheets. So the
+# plugin was being handed the CSS and, for each file, ran
+# `critical.generate({ src: file, target: file, inline: true })`, which writes an
+# EMPTY file back for non-HTML input. Measured with the plugin's own walker:
+# `["!*.html"]` -> 88 files (both .css), `["*.htmlx"]` -> 0 files.
+#
+# FIX: `fileFilter = ["*.htmlx"]` — an extension no file has, so the plugin
+# matches nothing and its loop never runs. See that block for the measurement.
+#
+# The deploy-time HTML/CSS handling that remains is listed further down. Netlify
+# post-processing is also switched off: Vite already minifies, splits and
+# content-hashes every asset, so post-processing can only break the `immutable`
+# caching this project relies on.
+#
+# ---------------------------------------------------------------------------
 # Every deploy was failing in a post-build plugin, not in our build:
 #
 #   Plugin "netlify-plugin-inline-critical-css" failed
@@ -48,8 +85,13 @@
 # smallest safe fix — no dashboard clicking required — is to configure the
 # broken plugin here so it processes nothing:
 #
-#   fileFilter = ["!*.html"]   →  its onPostBuild loop iterates zero files, so
+#   fileFilter = ["*.htmlx"]   →  its onPostBuild loop iterates zero files, so
 #                                 the broken library call is never reached.
+#
+# `["!*.html"]` was the first attempt and it was WRONG: a leading `!` is a
+# negation, so it matched all 88 non-HTML files — including the two stylesheets —
+# and the plugin then emptied them. `*.htmlx` is an extension no file has, which
+# makes "matches nothing" exact. Verified with the plugin's own walker.
 #
 # This restores the deploy. The site then behaves exactly as it did before the
 # plugin was ever enabled: the stylesheet is served from /assets with a
@@ -78,6 +120,22 @@
 # those packages installed).
 #
 # ---------------------------------------------------------------------------
+# POST-PROCESSING — off (hardening, NOT the cause of the empty CSS)
+# ---------------------------------------------------------------------------
+# The empty stylesheets above were caused by `fileFilter` on the inline-critical
+# plugin, not by this. This is switched off on its own merits.
+#
+# `true` disables all post-processing: CSS/JS bundling and minification, image
+# optimisation, and the asset-URL rewriting that replaces the content-hashed
+# filenames (which would invalidate the `immutable` caching in public/_headers).
+# Nothing is lost — Vite already minifies, code-splits and content-hashes every
+# asset, so this layer could only downgrade the build.
+#
+# After deploying, the stylesheet must return real bytes:
+#   curl -sI https://ezwonders.com/assets/<new-css-hash>.css   # Content-Length > 0
+skip_processing = true
+
+# ---------------------------------------------------------------------------
 # WHEN UPSTREAM IS FIXED, OR WHEN YOU DISABLE THE PLUGIN IN THE UI
 # ---------------------------------------------------------------------------
 # Delete the first [[plugins]] block below. Nothing else here depends on it. The
@@ -90,49 +148,45 @@
 package = "netlify-plugin-inline-critical-css"
 
 [plugins.inputs]
-# The get-out-of-jail switch: match no files, so onPostBuild has nothing to loop
-# over and the broken library call is never reached. See the header.
-fileFilter = ["!*.html"]
+# MATCH NOTHING. THIS VALUE IS LOAD-BEARING AND WAS PREVIOUSLY WRONG.
+#
+# It used to be `["!*.html"]`, which reads like "everything except HTML" but is
+# in fact a NEGATION that matches EVERY non-HTML file in the publish directory.
+# Measured with the plugin's own file walker (readdirp v3) against this dist:
+#
+#   ["*.html"]   -> 1 file   (index.html)
+#   ["!*.html"]  -> 88 files (index.html AND both .css files, all the JS, images…)
+#   ["*.htmlx"]  -> 0 files
+#
+# So instead of being disabled, the plugin was being handed the stylesheets. Its
+# loop runs `critical.generate({ src: filePath, target: filePath, inline: true })`
+# for each one, and for a non-HTML input that writes an EMPTY file back over the
+# original — which is exactly the production symptom: every .css served as
+# `200 text/css` with Content-Length 0 while the JS was untouched.
+#
+# `*.htmlx` is a deliberate no-match: it is an extension no real file has, and
+# unlike `!*` it also survives readdirp's glob handling unchanged, so "matches
+# nothing" is guaranteed rather than inferred.
+fileFilter = ["*.htmlx"]
 
 # Kept explicit rather than relying on the default, so "match nothing, do
 # nothing" is obvious at a glance.
 directoryFilter = ["!node_modules"]
 
 # ---------------------------------------------------------------------------
-# netlify-plugin-minify-html — disabled
+# netlify-plugin-minify-html — disabled (optional tidy-up, NOT the cause)
 # ---------------------------------------------------------------------------
-# This one is NOT broken upstream, but here it was the direct cause of the
-# unstyled production homepage, so it is switched off until it is moved into
-# Vite (see below).
+# The empty stylesheets were caused by `fileFilter` on the inline-critical plugin
+# above; this plugin only touches `**/*.html` and did nothing wrong.
 #
-# WHAT IT DID TO US
-# -----------------
-# Its onPostBuild minified HTML *in place*, and the resulting deploys served
-# BOTH stylesheets as `200 text/css` with a CONTENT-LENGTH OF 0 — i.e. an empty
-# body cached `immutable` for a year:
-#
-#   /assets/index-BOtOOn7a.css        -> 200, 0 bytes, ct text/css
-#   /assets/4yearsoflove-CSSwj4eA.css -> 200, 0 bytes, ct text/css
-#
-# Every JS chunk in the same deploy was intact, /logo.png was intact, and a URL
-# that does NOT exist returned the 14 KB HTML fallback — so the two CSS files
-# were genuinely empty on disk, not missing and not the SPA fallback. With the
-# stylesheet empty the JS still runs, which is exactly the reported symptom:
-# layout gone, snow canvas and raw icons stacked top-left on a dark background.
-#
-# The plugin writes with `input = dist/**/*.html` and `output = '$1.html'`, so a
-# non-matching path can be written as an EMPTY file. This repo has multiple HTML
-# documents (index.html plus Vite's per-chunk pages), which is the situation that
-# pattern mishandles. The fix is not to configure around it: HTML minification
-# belongs in the build (where the filename→output mapping is exact), not in a
-# post-build plugin rewriting the publish directory.
-#
-# DRY-RUN CHECK BEFORE RE-ENABLING: deploy, then confirm every CSS URL referenced
-# by index.html returns a non-zero body before trusting it again.
+# It is switched off anyway because its value here is near zero and its blast
+# radius is not: it rewrites the publish directory in place after the build, and
+# Vite's own output is already compact. Any post-build rewrite is a step that can
+# only corrupt a working deploy.
 #
 # NOTE: this block must be ADDED to the UI-installed plugin. If a build logs
-# "[MISSING]" for `netlify-plugin-minify-html`, remove this block (the plugin is
-# not installed), or add it to devDependencies and install it file-based.
+# "[MISSING]" for `netlify-plugin-minify-html`, delete this block — the plugin is
+# not installed on that site.
 # ---------------------------------------------------------------------------
 
 [[plugins]]
