@@ -7,6 +7,8 @@ description: Use when implementing gameplay interaction or polish in an EZ Wonde
 
 Phaser v4 is largely compatible with v3 patterns, but **verify any API you are not 100% sure of** against `node_modules/phaser` (types / source) before using it. Do not guess method names. Use Phaser's native input (never `@dnd-kit`, which is DOM-only). Sound is Phaser `this.sound` (never `use-sound`). Read a sibling game's scene first and match its patterns.
 
+**Before writing masks, crops, tween scales or hit areas, read skill `ezw-react-to-phaser-port`** — several of those APIs fail silently in this build (masks are a WebGL no-op, `setCrop` does not reposition, tweens clobber `displayHeight`, Containers take input unreliably).
+
 ## Input patterns
 - **Enlarge hit areas** for small kids: set interactive hit areas larger than the art (e.g. 1.3-1.6x), especially on draggables and buttons. Keep numbers in `tuning.js`.
 - **Tap-to-choose**: on `pointerdown` give instant visual feedback (scale punch / tint), resolve on `pointerup` if the pointer is still over the target so slips don't register.

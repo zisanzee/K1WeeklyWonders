@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   fetchStats,
@@ -9,14 +10,17 @@ import {
   fetchAdminClassDetail,
   fetchLeaderboardHistory,
 } from '@/api/logPlaySession';
+import { fetchClassExport } from '@/api/students';
 import { usePlayerStore } from '@/auth/playerStore';
 import { GAME_CATALOG } from '@/games/registry';
+import { makeStudentKey, studentDetailPath } from '@/games/studentKey';
 import {
   AllPlaysIcon,
   CloseIcon,
   DeleteIcon,
   DeviceIcon,
   ErrorIcon,
+  ExportIcon,
   LoadingIcon,
   MissionHeroesIcon,
   MistakesIcon,
@@ -353,6 +357,7 @@ const MEDAL_COLORS = ['text-amber-300', 'text-slate-300', 'text-orange-400'];
 // captured at reset time.
 function WeeklyWinners({ refetchToken = 0 }) {
   const teacherCode = usePlayerStore((s) => s.teacherCode);
+  const classId = usePlayerStore((s) => s.classId);
   const [status, setStatus] = useState('loading'); // loading | error | ready
   const [weeks, setWeeks] = useState([]);
   // Open folders by index. The newest week starts expanded so the panel has
@@ -462,7 +467,7 @@ function WeeklyWinners({ refetchToken = 0 }) {
                               )}
                             </span>
                             <span className="min-w-0 flex-1 truncate font-bold aura-text">
-                              {w.playerName}
+                              <PlayerName name={w.playerName} classId={classId} />
                             </span>
                             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-1 text-xs font-black text-amber-100">
                               <PastWinnersIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -492,6 +497,14 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
   // only renders the Stats button for teachers) — this just reads who's in.
   const teacherName = usePlayerStore((s) => s.playerName);
   const teacherCode = usePlayerStore((s) => s.teacherCode);
+  const classId = usePlayerStore((s) => s.classId);
+
+  // Excel export. `exportState` drives the button label so a slow Render cold
+  // start reads as "Preparing…" rather than a dead button; `exportNote` reports
+  // the outcome (success or the server's own message) inline, which is cheaper
+  // than a toast layer for one action.
+  const [exportState, setExportState] = useState('idle'); // idle | working
+  const [exportNote, setExportNote] = useState(null);
 
   const [statsStatus, setStatsStatus] = useState('loading'); // loading | error | ready
   const [slow, setSlow] = useState(false);
@@ -522,6 +535,28 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
 
   const slowTimerRef = useRef(null);
   const confirmTimerRef = useRef(null);
+
+  const handleExport = useCallback(async () => {
+    if (!classId || exportState === 'working') return;
+    setExportState('working');
+    setExportNote(null);
+    try {
+      const { filename } = await fetchClassExport(classId, teacherCode);
+      setExportNote({ kind: 'ok', text: `Saved ${filename}` });
+    } catch (err) {
+      // 403 means this isn't the teacher's own class — worth saying plainly
+      // rather than showing a generic failure.
+      setExportNote({
+        kind: 'error',
+        text:
+          err?.status === 403
+            ? 'You can only export your own class.'
+            : err?.message || 'Could not build the export. Please try again.',
+      });
+    } finally {
+      setExportState('idle');
+    }
+  }, [classId, teacherCode, exportState]);
 
   const loadStats = useCallback(async () => {
     setStatsStatus('loading');
@@ -780,6 +815,26 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
                 <PastWinnersIcon className="h-4.5 w-4.5 sm:h-5 sm:w-5" aria-hidden="true" />
               )}
             </button>
+            {/* Export sits BEFORE refresh: it is the only action here that
+                produces something the teacher keeps, and grouping it with the
+                view toggles (right of it) would read as another view. */}
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={!classId || exportState === 'working'}
+              aria-label={exportState === 'working' ? 'Preparing export' : 'Export class data to Excel'}
+              title="Export class data to Excel"
+              className="aura-ghost h-9 w-9 shrink-0 p-0 active:scale-95 disabled:opacity-50 sm:h-11 sm:w-auto sm:gap-1.5 sm:px-4"
+            >
+              {exportState === 'working' ? (
+                <LoadingIcon className="h-4.5 w-4.5 animate-spin sm:h-4 sm:w-4" aria-hidden="true" />
+              ) : (
+                <ExportIcon className="h-4.5 w-4.5 sm:h-4 sm:w-4" aria-hidden="true" />
+              )}
+              <span className="hidden text-sm font-black sm:inline">
+                {exportState === 'working' ? 'Preparing…' : 'Export'}
+              </span>
+            </button>
             <button
               onClick={refresh}
               disabled={statsStatus === 'loading'}
@@ -803,6 +858,30 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
             )}
           </div>
         </div>
+
+        {/* Export outcome — inline rather than a toast, because the teacher has
+            to be able to read "Save blocked?" and act on it. role="status" so a
+            screen reader announces the result without stealing focus. */}
+        {exportNote && (
+          <div
+            role="status"
+            className={`flex items-start gap-2 border-b px-4 py-2 text-xs font-bold sm:px-6 sm:text-sm ${
+              exportNote.kind === 'error'
+                ? 'border-rose-400/30 bg-rose-500/15 text-rose-100'
+                : 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
+            }`}
+          >
+            <span className="min-w-0 flex-1 break-words">{exportNote.text}</span>
+            <button
+              type="button"
+              onClick={() => setExportNote(null)}
+              aria-label="Dismiss export message"
+              className="shrink-0 rounded-full p-0.5 opacity-70 transition-opacity hover:opacity-100"
+            >
+              <CloseIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {view === 'winners' && <WeeklyWinners refetchToken={version} />}
 
@@ -1058,7 +1137,12 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
                                     the middle of a taller row. */}
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0 flex-1">
-                                    <PlayerName name={row.playerName} timesPlayed={row.timesPlayed} />
+                                    <PlayerName
+                                      name={row.playerName}
+                                      timesPlayed={row.timesPlayed}
+                                      classId={classId}
+                                      studentId={row.studentId}
+                                    />
                                     {filter === 'all' && (
                                       <p className="mt-0.5 truncate text-xs font-semibold aura-muted">
                                         {gameLabel(row.game)}
@@ -1163,7 +1247,12 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
                                   return (
                                     <tr key={key} className="aura-table-row transition-colors">
                                       <td className="px-4 py-3.5 text-left font-bold aura-text">
-                                        <PlayerName name={row.playerName} timesPlayed={row.timesPlayed} />
+                                        <PlayerName
+                                          name={row.playerName}
+                                          timesPlayed={row.timesPlayed}
+                                          classId={classId}
+                                          studentId={row.studentId}
+                                        />
                                       </td>
                                       {filter === 'all' && (
                                         <td className="px-4 py-3.5 text-center aura-soft">
@@ -1243,7 +1332,11 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
                                 key={`${row.playerName}::${row.game}::${row.completedAt}::${i}`}
                                 className="aura-card rounded-2xl p-3.5 text-left"
                               >
-                                <p className="truncate font-bold aura-text">{row.playerName}</p>
+                                <PlayerName
+                                  name={row.playerName}
+                                  classId={classId}
+                                  studentId={row.studentId}
+                                />
                                 {filter === 'all' && (
                                   <p className="mt-0.5 truncate text-xs font-semibold aura-muted">{gameLabel(row.game)}</p>
                                 )}
@@ -1332,7 +1425,13 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
                                       key={`${row.playerName}::${row.game}::${row.completedAt}::${i}`}
                                       className="aura-table-row transition-colors"
                                     >
-                                      <td className="px-4 py-3.5 text-left font-bold aura-text">{row.playerName}</td>
+                                      <td className="px-4 py-3.5 text-left font-bold aura-text">
+                                        <PlayerName
+                                          name={row.playerName}
+                                          classId={classId}
+                                          studentId={row.studentId}
+                                        />
+                                      </td>
                                       {filter === 'all' && (
                                         <td className="px-4 py-3.5 text-center aura-soft">{gameLabel(row.game)}</td>
                                       )}
@@ -1413,18 +1512,56 @@ function TeacherStatsPanel({ onClose, embedded = false, onSwitchView = null }) {
 
 // Small badge next to a player's name showing how many times they've played
 // — only relevant in the summary view, where repeat plays are collapsed.
-function PlayerName({ name, timesPlayed }) {
+//
+// The name is a LINK to that child's detail page. Three cases, and the middle
+// one matters most:
+//
+//   • rostered child  -> a stable studentId, so the key is 's_<id>' and the page
+//                        can match plays by id rather than by a name the child
+//                        may have typed differently last week.
+//   • name-only child -> there is no id, so the key is 'n_<encoded name>'; the
+//                        page is still a real, useful page.
+//   • 'Guest'         -> the shared bucket for unnamed plays. The server refuses
+//                        to aggregate it ("not attributable to a student"), so it
+//                        is rendered as plain text rather than a link that would
+//                        always land on an error.
+//
+// `classId` comes from the caller because the admin view has no class of its
+// own; when it is missing the name falls back to plain text instead of building
+// a broken URL.
+function PlayerName({ name, timesPlayed, classId, studentId }) {
+  const badge = timesPlayed > 1 && (
+    <span
+      title={`Played ${timesPlayed} times`}
+      className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-pink-500/25 px-1.5 text-[10px] font-extrabold text-pink-100"
+    >
+      ×{timesPlayed}
+    </span>
+  );
+
+  const isGuest = (name || '').toString().trim().toLowerCase() === 'guest';
+  const key = isGuest ? '' : makeStudentKey({ studentId: studentId || undefined, name });
+  const href = key ? studentDetailPath(classId, key) : '';
+
+  if (!href) {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        {name}
+        {badge}
+      </span>
+    );
+  }
+
   return (
     <span className="inline-flex items-center gap-1.5">
-      {name}
-      {timesPlayed > 1 && (
-        <span
-          title={`Played ${timesPlayed} times`}
-          className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-pink-500/25 px-1.5 text-[10px] font-extrabold text-pink-100"
-        >
-          ×{timesPlayed}
-        </span>
-      )}
+      <Link
+        to={href}
+        title={`View ${name}'s progress`}
+        className="truncate underline decoration-dotted decoration-1 underline-offset-2 transition-colors hover:text-pink-200 hover:decoration-solid focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-300/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
+      >
+        {name}
+      </Link>
+      {badge}
     </span>
   );
 }

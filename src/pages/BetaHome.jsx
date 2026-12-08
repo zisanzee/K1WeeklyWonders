@@ -875,9 +875,13 @@ function TimerLeaderboardCard({ classId, playerName }) {
                 initial={{ opacity: 0, y: 8, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{ delay: 0.6, type: "spring", stiffness: 320, damping: 24 }}
-                className="relative overflow-hidden rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 shadow-md sm:shadow-lg ring-1 sm:ring-2 ring-violet-200"
+                className="relative overflow-hidden rounded-xl sm:rounded-2xl px-3 sm:px-4 py-2 sm:py-3 shadow-md sm:shadow-lg ring-1 sm:ring-2 ring-white/25 backdrop-blur-md"
                 style={{
-                  background: "linear-gradient(135deg, rgba(155,81,224,0.16) 0%, rgba(34,211,238,0.16) 100%)",
+                  // Dark navy-to-indigo wash, translucent so the snow still shows
+                  // through: the old 16%-alpha pastel gradient was too close to
+                  // the artwork behind it and the name/rank washed out.
+                  background:
+                    "linear-gradient(135deg, rgba(15,23,42,0.38) 0%, rgba(30,58,138,0.28) 100%)",
                 }}
               >
                 <div className="absolute -right-5 -top-5 text-5xl sm:text-7xl opacity-10 text-violet-500">
@@ -890,7 +894,7 @@ function TimerLeaderboardCard({ classId, playerName }) {
                   >
                     #{playerEntry.rank}
                   </span>
-                  <span className="flex-1 truncate text-xs sm:text-sm md:text-base font-black" style={{ color: TEXT_DARK }}>
+                  <span className="flex-1 truncate text-xs sm:text-base md:text-lg font-black" style={{ color: TEXT_DARK }}>
                     {playerEntry.playerName}
                   </span>
                   <span

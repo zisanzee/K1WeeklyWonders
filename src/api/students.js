@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { usePlayerStore } from '@/auth/playerStore';
-import { API_BASE, fetchWithTimeout } from '@/api/apiClient';
+import { API_BASE, fetchWithTimeout, withQuery, ApiError } from '@/api/apiClient';
+import { GAME_CATALOG } from '@/games/registry';
 
 // Generates a short, kid-friendly login code: 6 uppercase alphanumeric chars.
 // Collision probability is negligible for typical class sizes.
@@ -323,5 +324,105 @@ export async function deleteIdentityInClass(classId, name, teacherCode) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Excel export
+// ---------------------------------------------------------------------------
+
+// The caller's own Friday-noon week boundary, matching the server's
+// weekStartFridayNoon() and StudentDetail's localWeekStart(). Sent with the
+// export so "this week" and the 8-week table follow the teacher's timezone.
+function localWeekStartISO(now = new Date()) {
+  const d = new Date(now);
+  const daysSinceFriday = (d.getDay() + 2) % 7; // Fri->0, Sat->1 ... Thu->6
+  d.setDate(d.getDate() - daysSinceFriday);
+  d.setHours(12, 0, 0, 0);
+  if (d.getTime() > now.getTime()) d.setDate(d.getDate() - 7);
+  return d.toISOString();
+}
+
+// Game display names for the workbook. The server has no game registry, so the
+// names this app already renders are sent along; without them the sheet would
+// show raw keys like "game7".
+//
+// The emoji is deliberately left out: a spreadsheet is read, printed and pasted
+// into reports, where "🔢 Which Number?" is noise. The server strips emoji too,
+// so this also keeps the query string shorter.
+function gameLabelMap() {
+  return Object.fromEntries(
+    GAME_CATALOG.map((game) => [game.progressKey, game.label])
+  );
+}
+
+// Triggers a browser download for a Blob without leaking the object URL.
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  // Revoking immediately can cancel the download in some WebKit builds, so give
+  // the click a tick to be consumed first.
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// The filename comes from the server (it owns the class name), but a browser
+// that withholds it falls back to something still identifiable.
+function filenameFromResponse(res, classId) {
+  const header = res.headers.get('Content-Disposition') || '';
+  const match = header.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return `class-${classId}-data.xlsx`;
+}
+
+// Downloads the class workbook and saves it. Resolves with the filename so the
+// caller can report what was written. Throws ApiError on failure, so the panel
+// can distinguish "not your class" (403) from a genuine server fault.
+//
+// A longer timeout than the default is used deliberately: on a Render cold
+// start the request has to wake the instance AND build the workbook, and a 15 s
+// cut-off would abort a download that was going to succeed.
+export async function fetchClassExport(classId, teacherCode, timeoutMs = 45_000) {
+  const url = withQuery(`/api/classes/${encodeURIComponent(classId)}/export.xlsx`, {
+    teacherCode,
+    weekStart: localWeekStartISO(),
+    // Date#getTimezoneOffset() is minutes to ADD to local time to reach UTC, so
+    // the server can render every date in this device's own wall clock.
+    tzOffset: new Date().getTimezoneOffset(),
+    tzName: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+    labels: JSON.stringify(gameLabelMap()),
+  });
+
+  const res = await fetchWithTimeout(url, {}, timeoutMs);
+
+  if (!res.ok) {
+    // An error response is JSON ({ error }), not a workbook — read it as text
+    // first so a proxy's HTML error page can't throw a parse error over the
+    // real message.
+    const text = await res.text().catch(() => '');
+    let message = `Server responded ${res.status} ${res.statusText}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.error) message = parsed.error;
+    } catch {
+      // keep the status-based message
+    }
+    throw new ApiError(message, { status: res.status });
+  }
+
+  const blob = await res.blob();
+  const filename = filenameFromResponse(res, classId);
+  saveBlob(blob, filename);
+  return { filename, bytes: blob.size };
+}
+
 // Generator is exported so the panel can prefill a fresh 6-char code.
-export { generateStudentCode };
+export { generateStudentCode, localWeekStartISO };

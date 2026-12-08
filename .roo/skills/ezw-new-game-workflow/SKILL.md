@@ -18,6 +18,8 @@ A game = **one folder in `src/games/<slug>/` + one `GAME_REGISTRY` entry**. Rout
 2. Pick the existing game closest to the request (same input style: tap / drag / choose) and read its `GamePage.jsx`, `Game.jsx`, scene, `levels.js`, `tuning.js`, `assets.js`. Copy its structure; do not invent a new one.
 3. Skim shared code you will reuse: `src/phaser/BaseGame.jsx`, `BasePreloadScene.js`, `BaseScene.js`, `common/` (`starProgress`, `uiHelpers`, `numbersVoice`, `speech`, `sceneAssets`, `audioState`). If unsure a helper exists, read the file; do not re-add a near-duplicate.
 
+**If the game already exists as a React `Game.jsx` and the task is to rebuild it on Phaser, stop and use skill `ezw-react-to-phaser-port` instead** — it covers identity preservation, the port order and the Phaser v4 APIs that silently fail.
+
 ## Phase 1 - Spec (write it down before coding)
 Produce a short spec and show it to the user if anything is ambiguous (ask at most one question):
 - Learning goal and number range (skill `ezw-k1-numeracy-design`).

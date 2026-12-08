@@ -89,13 +89,16 @@ export const GAME_REGISTRY = [
     load: () => import('@/games/comparing-quantities/Game'),
   },
   {
+    // `key`, `slug`, `route` and `progressKey` are IDENTITY and never change.
+    // The game was rebuilt on Phaser (GamePage.jsx) but kept the same identity,
+    // so saved play sessions and existing unlock rows still resolve.
     key: '3',
     slug: 'which-number',
     route: '/25814',
     term: 3,
     progressKey: 'game3',
     meta: {
-      emoji: '🐙',
+      emoji: '\uD83D\uDC19',
       label: 'Which Number?',
       title: 'Which Number?',
       subtitle: 'Numeral & Number Word\n(Before & After Ed.)',
@@ -105,7 +108,7 @@ export const GAME_REGISTRY = [
       gradient: 'linear-gradient(135deg, #C7A6FF 0%, #9A7BFF 55%, #FF7AD9 100%)',
       ring: 'ring-[#EAD9FF]',
     },
-    load: () => import('@/games/which-number/Game'),
+    load: () => import('@/games/which-number/GamePage'),
   },
   {
     key: '4',
@@ -143,7 +146,7 @@ export const GAME_REGISTRY = [
       gradient: 'linear-gradient(135deg, #A7EE7E 0%, #4DD4A6 55%, #2CB5D8 100%)',
       ring: 'ring-[#DCF8C6]',
     },
-    load: () => import('@/games/making-splitting-groups/Game'),
+    load: () => import('@/games/making-splitting-groups/GamePage'),
   },
   {
     key: '6',

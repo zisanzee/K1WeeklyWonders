@@ -28,6 +28,7 @@ import {
   LuClock,
   LuCoffee,
   LuCrown,
+  LuDownload,
   LuDumbbell,
   LuEye,
   LuFlame,
@@ -122,6 +123,12 @@ export const StrongestIcon = LuDumbbell;
 export const HardestIcon = LuPuzzle;
 export const WinnerIcon = LuCrown;
 export const RankIcon = LuMedal;
+
+// ---------------------------------------------------------------------------
+// Export — saving the class workbook. Deliberately NOT GuidePrintIcon: a
+// printer icon promises paper, and this writes an .xlsx file.
+// ---------------------------------------------------------------------------
+export const ExportIcon = LuDownload;
 
 // ---------------------------------------------------------------------------
 // States
