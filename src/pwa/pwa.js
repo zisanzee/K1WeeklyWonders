@@ -1320,10 +1320,15 @@ export const INSTALL_GUIDES = {
   // --- Android -------------------------------------------------------------
   'chromium-android': {
     title: 'Install on Android (Chrome)',
+    // Chrome's own label for this changed: recent versions put a single
+    // “Install app” item in this menu, while older ones say “Add to Home
+    // screen” and then ask you to confirm. Naming BOTH matters — someone
+    // hunting for “Add to Home screen” on a current Chrome will not find it.
     look: 'the ⋮ menu at the top right of Chrome',
     steps: [
-      'Tap ⋮, then tap “Add to Home screen”.',
-      'Tap “Install”.',
+      'Tap ⋮ in the top-right corner.',
+      'Tap “Install app” (or “Add to Home screen” on older Chrome).',
+      'If asked, tap “Install” to confirm.',
     ],
     note: 'If Play Protect asks to scan the app first, that is a routine check, not a warning about this app.',
   },

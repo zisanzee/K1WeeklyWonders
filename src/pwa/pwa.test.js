@@ -394,8 +394,11 @@ describe('install guides', () => {
     expect(guide.steps.join(' ')).toMatch(/Add to Home Screen/);
   });
 
-  it('gives Android Chrome the Add to Home screen path', () => {
+  it('gives Android Chrome both current and older menu labels', () => {
     const guide = installGuideFor('chromium-android');
+    // Current Chrome says “Install app”; older Chrome says “Add to Home
+    // screen”. Both must be named or half the users hunt for nothing.
+    expect(guide.steps.join(' ')).toMatch(/Install app/);
     expect(guide.steps.join(' ')).toMatch(/Add to Home screen/i);
     // The desktop-only menu wording must not appear on Android.
     expect(guide.steps.join(' ')).not.toMatch(/Cast, save and share/);
