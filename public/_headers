@@ -72,8 +72,18 @@
 
 # The manifest governs install identity and the icon set. It must not outlive
 # the deploy that changed it, or an installed app keeps the old identity.
+#
+# THE Content-Type LINE IS LOAD-BEARING. Netlify does not know the .webmanifest
+# extension and served this file as `application/octet-stream`. Combined with the
+# `X-Content-Type-Options: nosniff` set further down, the browser refused to
+# parse it as JSON at all — so Chrome never saw an installable manifest, never
+# fired `beforeinstallprompt`, and the install button could only ever offer the
+# manual instructions. That is the "shows How to install on Android Chrome"
+# symptom. `application/manifest+json` is the type the spec defines for this
+# file and is accepted by every browser that supports install.
 /site.webmanifest
   Cache-Control: public, max-age=0, must-revalidate
+  Content-Type: application/manifest+json
 
 # ===========================================================================
 # SECURITY HEADERS

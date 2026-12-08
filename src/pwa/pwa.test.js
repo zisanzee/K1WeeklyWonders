@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   shouldOfferInstall,
+  computeInstallSupported,
+  detectInstallDevice,
   isInstallRoute,
   isAutoUpdateRoute,
   normalisePath,
@@ -10,9 +12,9 @@ import {
   manualInstallInstructions,
   isIosPlatform,
   isSamsungInternet,
-  computeInstallSupported,
   resolveInstallTarget,
   installGuideFor,
+  INSTALL_GUIDES,
 } from '@/pwa/pwa';
 
 const base = {
@@ -102,73 +104,357 @@ describe('isSamsungInternet', () => {
   });
 });
 
+// (The detailed computeInstallSupported coverage lives with the visibility
+// guarantee further down, which exercises the whole decision chain.)
+
+// THE VISIBILITY GUARANTEE, as one decision.
+//
+// `shouldOfferInstall` is the only thing that decides whether the button
+// renders, so these two describes cover the user's two requirements directly:
+//   1. a device that cannot install must never see it,
+//   2. an already-installed app must never see it.
+describe('install button visibility', () => {
+  // The full chain, exactly as PwaBadges calls it: classify the device, ask
+  // whether install is possible, then ask whether the button should render.
+  const buttonVisible = (ua, opts = {}) => {
+    const device = detectInstallDevice({
+      userAgent: ua,
+      nativePromptSupported: opts.nativePromptSupported ?? false,
+      platform: opts.platform ?? '',
+      maxTouchPoints: opts.maxTouchPoints ?? 0,
+    });
+    const installSupported = computeInstallSupported({
+      browserFamily: device.browserFamily,
+      iOSBrowser: device.iOSBrowser,
+      nativePromptSupported: device.nativePromptSupported,
+    });
+    return shouldOfferInstall({
+      standalone: opts.standalone ?? false,
+      installedHint: opts.installedHint ?? false,
+      installSupported,
+    });
+  };
+
+  const UA = {
+    windowsChrome:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    macSafari:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+    iphoneSafari:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    iphoneChrome:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120.0.0.0 Mobile/15E148 Safari/604.1',
+    iphoneFirefox:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/120.0 Mobile/15E148 Safari/605.1.15',
+    kindle:
+      'Mozilla/5.0 (Linux; U; Android 9; KFTRWI) AppleWebKit/537.36 (KHTML, like Gecko) Silk/120.1.1 like Chrome/120.0.0.0 Safari/537.36',
+  };
+
+  it('shows the button where install IS possible', () => {
+    expect(buttonVisible(UA.windowsChrome, { nativePromptSupported: true })).toBe(
+      true
+    );
+    expect(buttonVisible(UA.iphoneSafari)).toBe(true);
+  });
+
+  it('NEVER shows the button where install is impossible', () => {
+    // No install API and no Home Screen route on desktop Safari.
+    expect(buttonVisible(UA.macSafari)).toBe(false);
+    // Kindle Fire (Silk) cannot install a PWA at all.
+    expect(buttonVisible(UA.kindle)).toBe(false);
+    // Chrome/Firefox on iOS are WebKit shells: no "Add to Home Screen" item, and
+    // they never fire beforeinstallprompt. Offering install here would be a lie.
+    expect(buttonVisible(UA.iphoneChrome)).toBe(false);
+    expect(buttonVisible(UA.iphoneFirefox)).toBe(false);
+    // An older browser with no prompt API and no manual route.
+    expect(buttonVisible('Mozilla/5.0 (Windows NT 6.1; Trident/7.0; rv:11.0)')).toBe(
+      false
+    );
+  });
+
+  it('NEVER shows the button when the app is already installed', () => {
+    // 1. Running as an installed app (standalone/fullscreen/minimal-ui).
+    expect(
+      buttonVisible(UA.windowsChrome, {
+        nativePromptSupported: true,
+        standalone: true,
+      })
+    ).toBe(false);
+    expect(buttonVisible(UA.iphoneSafari, { standalone: true })).toBe(false);
+    // 2. We recorded an install on this device, even if it is later reopened in
+    //    a normal browser tab.
+    expect(
+      buttonVisible(UA.windowsChrome, {
+        nativePromptSupported: true,
+        installedHint: true,
+      })
+    ).toBe(false);
+    // 3. Both at once.
+    expect(
+      buttonVisible(UA.iphoneSafari, { standalone: true, installedHint: true })
+    ).toBe(false);
+  });
+
+  it('hides immediately when the browser installs the app', () => {
+    // `appinstalled` sets standalone + the stored hint; either alone is enough.
+    expect(shouldOfferInstall({ standalone: true, installSupported: true })).toBe(
+      false
+    );
+    expect(
+      shouldOfferInstall({ installedHint: true, installSupported: true })
+    ).toBe(false);
+  });
+});
+
 describe('computeInstallSupported', () => {
-  it('is true for iOS even without a native prompt', () => {
+  it('is true only for iOS Safari on the iOS family', () => {
     expect(
-      computeInstallSupported({ ios: true, nativePromptSupported: false })
+      computeInstallSupported({ browserFamily: 'ios', iOSBrowser: 'safari' })
     ).toBe(true);
+    for (const iOSBrowser of ['chrome', 'firefox', 'edge', 'opera']) {
+      expect(
+        computeInstallSupported({ browserFamily: 'ios', iOSBrowser }),
+        iOSBrowser
+      ).toBe(false);
+    }
   });
 
-  it('is true for a Chromium prompt', () => {
-    expect(
-      computeInstallSupported({ ios: false, nativePromptSupported: true })
-    ).toBe(true);
+  it('is false for devices with no install route at all', () => {
+    expect(computeInstallSupported({ browserFamily: 'safari-desktop' })).toBe(
+      false
+    );
+    expect(computeInstallSupported({ browserFamily: 'silk' })).toBe(false);
   });
 
-  it('is false when neither route exists', () => {
+  it('follows the prompt API for every other browser', () => {
+    expect(
+      computeInstallSupported({
+        browserFamily: 'chromium',
+        nativePromptSupported: true,
+      })
+    ).toBe(true);
+    expect(
+      computeInstallSupported({
+        browserFamily: 'chromium',
+        nativePromptSupported: false,
+      })
+    ).toBe(false);
+  });
+
+  it('still accepts the legacy platform-only `ios` flag', () => {
+    expect(computeInstallSupported({ ios: true })).toBe(true);
+    expect(computeInstallSupported({ ios: false })).toBe(false);
     expect(computeInstallSupported({})).toBe(false);
   });
 });
 
 describe('resolveInstallTarget', () => {
-  it('prefers the native prompt whenever it is ready', () => {
-    expect(
-      resolveInstallTarget({ nativePromptReady: true, platform: 'ios' })
-    ).toBe('native');
+  // THE REGRESSION THIS FILE EXISTS FOR: a browser that CAN install in one tap
+  // was showing a manual instruction sheet instead. The native prompt must win
+  // over every non-essential guide.
+  it('prefers the native prompt over any manual guide', () => {
+    for (const deviceKind of ['phone', 'tablet', 'mac', 'windows']) {
+      expect(
+        resolveInstallTarget({
+          browserFamily: 'chromium',
+          deviceKind,
+          nativePromptReady: true,
+        })
+      ).toBe('native');
+      expect(
+        resolveInstallTarget({
+          browserFamily: 'edge',
+          deviceKind,
+          nativePromptReady: true,
+        })
+      ).toBe('native');
+    }
   });
 
-  it('routes iOS to the Share-sheet guide', () => {
-    expect(resolveInstallTarget({ platform: 'ios' })).toBe('ios');
+  it('routes Android Chrome to the Android menu, not the desktop menu', () => {
+    // The old code always returned 'chromium', whose steps say "Cast, save and
+    // share" — an item that does not exist on Android Chrome.
+    expect(
+      resolveInstallTarget({ browserFamily: 'chromium', deviceKind: 'phone' })
+    ).toBe('chromium-android');
+    expect(
+      resolveInstallTarget({ browserFamily: 'chromium', deviceKind: 'windows' })
+    ).toBe('chromium-desktop');
+  });
+
+  it('separates macOS from Windows/Linux for Chrome and Edge', () => {
+    // macOS has no "Cast, save and share" grouping; Edge's menu differs too.
+    expect(
+      resolveInstallTarget({ browserFamily: 'chromium', deviceKind: 'mac' })
+    ).toBe('chromium-mac');
+    expect(
+      resolveInstallTarget({ browserFamily: 'edge', deviceKind: 'mac' })
+    ).toBe('edge-mac');
+    expect(
+      resolveInstallTarget({ browserFamily: 'edge', deviceKind: 'windows' })
+    ).toBe('edge-desktop');
+  });
+
+  it('separates Android from desktop Firefox', () => {
+    expect(
+      resolveInstallTarget({ browserFamily: 'firefox', deviceKind: 'phone' })
+    ).toBe('firefox-android');
+    expect(
+      resolveInstallTarget({ browserFamily: 'firefox', deviceKind: 'windows' })
+    ).toBe('firefox-desktop');
+  });
+
+  it('routes every iOS browser to its own guide', () => {
+    // Only Safari can install; each other browser gets its own "switch to
+    // Safari" wording rather than a menu item that does not exist.
+    expect(
+      resolveInstallTarget({ browserFamily: 'ios', iOSBrowser: 'safari' })
+    ).toBe('ios-safari');
+    for (const iOSBrowser of ['chrome', 'firefox', 'edge', 'opera']) {
+      expect(resolveInstallTarget({ browserFamily: 'ios', iOSBrowser })).toBe(
+        `ios-${iOSBrowser}`
+      );
+    }
   });
 
   // Regression guard: firing the native prompt straight into Android's Play
   // Protect "app scan recommended" screen is what made teachers abandon the
   // install. The explanation must come first, even with a prompt in hand.
-  it('routes Samsung Internet to the Play Protect explanation, even when a prompt is ready', () => {
+  it('routes Samsung Internet to the Play Protect explanation, even with a prompt', () => {
     expect(
-      resolveInstallTarget({ platform: 'samsung', nativePromptReady: true })
+      resolveInstallTarget({
+        browserFamily: 'samsung',
+        deviceKind: 'phone',
+        nativePromptReady: true,
+      })
     ).toBe('samsung');
-    expect(resolveInstallTarget({ platform: 'samsung' })).toBe('samsung');
   });
 
-  it('routes Firefox to its own menu guide', () => {
-    expect(resolveInstallTarget({ platform: 'firefox' })).toBe('firefox');
+  it('answers browsers that cannot install before checking for a prompt', () => {
+    // These never fire beforeinstallprompt, so the guide must say so rather
+    // than sending the user to a menu that has no install item.
+    expect(resolveInstallTarget({ browserFamily: 'safari-desktop' })).toBe(
+      'safari-desktop'
+    );
+    expect(resolveInstallTarget({ browserFamily: 'silk' })).toBe('silk');
   });
 
-  it('falls back to the Chromium menu guide', () => {
-    expect(resolveInstallTarget({ platform: 'chromium' })).toBe('chromium');
-    expect(resolveInstallTarget({})).toBe('chromium');
+  it('falls back to desktop Chrome for an unknown browser', () => {
+    expect(resolveInstallTarget({ browserFamily: 'other' })).toBe(
+      'chromium-desktop'
+    );
+    expect(resolveInstallTarget({})).toBe('chromium-desktop');
+  });
+
+  it('still accepts the legacy platform/android call shape', () => {
+    expect(resolveInstallTarget({ platform: 'ios', iosBrowser: 'safari' })).toBe(
+      'ios-safari'
+    );
+    expect(resolveInstallTarget({ platform: 'chromium', android: true })).toBe(
+      'chromium-android'
+    );
+    expect(resolveInstallTarget({ platform: 'chromium' })).toBe(
+      'chromium-desktop'
+    );
   });
 });
 
 describe('install guides', () => {
-  it('manualInstallInstructions returns the Chromium steps', () => {
+  it('manualInstallInstructions returns the desktop Chrome steps', () => {
     const steps = manualInstallInstructions();
     expect(Array.isArray(steps)).toBe(true);
     expect(steps.length).toBeGreaterThanOrEqual(2);
-    expect(steps.join(' ')).toMatch(/Edge/);
     expect(steps.join(' ')).toMatch(/Chrome/);
   });
 
-  it('gives iOS-specific steps mentioning the Share sheet', () => {
-    const guide = installGuideFor('ios');
+  it('every guide is short, titled and named for its platform', () => {
+    // Guards the "not too many steps" requirement, so no guide quietly grows.
+    for (const [target, guide] of Object.entries(INSTALL_GUIDES)) {
+      expect(guide.title, `${target} needs a title`).toBeTruthy();
+      expect(guide.steps.length, `${target} has too many steps`).toBeLessThanOrEqual(4);
+      expect(guide.steps.length, `${target} needs at least one step`).toBeGreaterThanOrEqual(1);
+      // No step may be empty, and none may be a placeholder.
+      for (const step of guide.steps) {
+        expect(step.trim().length, `${target} has an empty step`).toBeGreaterThan(3);
+      }
+    }
+  });
+
+  it('names the exact label to look for on every guide', () => {
+    // Menu wording changes between versions; pointing at the label is what
+    // unblocks the reader.
+    for (const [target, guide] of Object.entries(INSTALL_GUIDES)) {
+      expect(guide.look, `${target} should say what to look for`).toBeTruthy();
+    }
+  });
+
+  it('gives iOS Safari the Share-sheet steps', () => {
+    const guide = installGuideFor('ios-safari');
     expect(guide.steps.join(' ')).toMatch(/Share/);
     expect(guide.steps.join(' ')).toMatch(/Add to Home Screen/);
   });
 
-  it('gives Firefox its own menu steps', () => {
-    const guide = installGuideFor('firefox');
-    expect(guide.steps.join(' ')).toMatch(/Firefox/);
+  it('gives Android Chrome the Add to Home screen path', () => {
+    const guide = installGuideFor('chromium-android');
+    expect(guide.steps.join(' ')).toMatch(/Add to Home screen/i);
+    // The desktop-only menu wording must not appear on Android.
+    expect(guide.steps.join(' ')).not.toMatch(/Cast, save and share/);
+  });
+
+  it('keeps desktop Chrome on the Cast, save and share path', () => {
+    for (const target of ['chromium-desktop', 'chromium-mac']) {
+      expect(installGuideFor(target).steps.join(' ')).toMatch(
+        /Cast, save and share/
+      );
+    }
+  });
+
+  it('gives Edge its own Apps menu path', () => {
+    for (const target of ['edge-desktop', 'edge-mac']) {
+      const text = installGuideFor(target).steps.join(' ');
+      expect(text).toMatch(/Apps/);
+      expect(text).toMatch(/Install this site as an app/);
+    }
+  });
+
+  it('gives Edge on Android the Add to phone path, not the desktop one', () => {
+    const text = installGuideFor('edge-android').steps.join(' ');
+    expect(text).toMatch(/Add to phone/i);
+    expect(text).not.toMatch(/Install this site as an app/);
+  });
+
+  it('gives Firefox distinct desktop and Android steps', () => {
+    expect(installGuideFor('firefox-desktop').steps.join(' ')).toMatch(
+      /☰|Install/
+    );
+    expect(installGuideFor('firefox-android').steps.join(' ')).toMatch(
+      /Install/
+    );
+    expect(installGuideFor('firefox-android').title).toMatch(/Android/);
+    expect(installGuideFor('firefox-desktop').title).not.toMatch(/Android/);
+  });
+
+  it('sends every non-Safari iOS browser to Safari', () => {
+    for (const target of ['ios-chrome', 'ios-firefox', 'ios-edge', 'ios-opera']) {
+      const guide = installGuideFor(target);
+      expect(guide.steps.join(' '), target).toMatch(/Safari/);
+      expect(guide.steps.join(' '), target).toMatch(/Add to Home Screen/i);
+      // The note must explain WHY, so it does not read like a wild goose chase.
+      expect(guide.note, target).toMatch(/Safari/);
+    }
+  });
+
+  it('does not tell an iOS Safari user to open the page in Safari', () => {
+    // 'ios-safari' is only reached on Safari, so that step would be nonsense.
+    const guide = installGuideFor('ios-safari');
+    expect(guide.steps.join(' ')).not.toMatch(/open safari/i);
+  });
+
+  it('has no guide for the one-tap target', () => {
+    // 'native' means the browser handles the install itself, so there must be no
+    // guide to render — an entry here would mean the sheet could appear instead
+    // of the real prompt, which is the bug being fixed.
+    expect(Object.keys(INSTALL_GUIDES)).not.toContain('native');
   });
 
   it('explains the Play Protect scan for Samsung Internet and offers Continue', () => {
@@ -176,14 +462,121 @@ describe('install guides', () => {
     expect(guide.steps.join(' ')).toMatch(/Play Protect/);
     expect(guide.steps.join(' ')).toMatch(/hasn’t seen this app before/);
     expect(guide.action).toBe('Continue');
-    // Pointing at Chrome is the only way to skip the check entirely.
     expect(guide.note).toMatch(/Chrome/);
+  });
+
+  it('tells Safari-on-macOS users the truth instead of a dead menu', () => {
+    const guide = installGuideFor('safari-desktop');
+    expect(guide.steps.join(' ')).toMatch(/Add to Dock/);
+    expect(guide.note).toMatch(/Safari/);
+  });
+
+  it('tells Kindle Fire users to switch to Chrome', () => {
+    const guide = installGuideFor('silk');
+    expect(guide.steps.join(' ')).toMatch(/Chrome/);
+    expect(guide.note).toMatch(/Silk/);
   });
 
   it('always resolves to a usable guide even for an unknown target', () => {
     const guide = installGuideFor('nonsense');
     expect(guide.title).toBeTruthy();
     expect(guide.steps.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('detectInstallDevice', () => {
+  const UA = {
+    androidChrome:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+    androidTablet:
+      'Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    androidSamsung:
+      'Mozilla/5.0 (Linux; Android 14; SM-A326B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/24.0 Chrome/117.0.0.0 Mobile Safari/537.36',
+    windowsChrome:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    macChrome:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    macSafari:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+    windowsEdge:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0',
+    iphoneSafari:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    iphoneChrome:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120.0.0.0 Mobile/15E148 Safari/604.1',
+    ipadSafari:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+    kindleSilk:
+      'Mozilla/5.0 (Linux; U; Android 9; KFTRWI) AppleWebKit/537.36 (KHTML, like Gecko) Silk/120.1.1 like Chrome/120.0.0.0 Safari/537.36',
+  };
+
+  const detect = (ua, extra = {}) =>
+    detectInstallDevice({ userAgent: ua, ...extra });
+
+  it('classifies Android phones and tablets', () => {
+    expect(detect(UA.androidChrome)).toMatchObject({
+      browserFamily: 'chromium',
+      deviceKind: 'phone',
+    });
+    expect(detect(UA.androidTablet)).toMatchObject({
+      browserFamily: 'chromium',
+      deviceKind: 'tablet',
+    });
+  });
+
+  it('classifies desktop platforms', () => {
+    expect(detect(UA.windowsChrome)).toMatchObject({
+      browserFamily: 'chromium',
+      deviceKind: 'windows',
+    });
+    expect(detect(UA.macChrome)).toMatchObject({
+      browserFamily: 'chromium',
+      deviceKind: 'mac',
+    });
+    expect(detect(UA.windowsEdge)).toMatchObject({
+      browserFamily: 'edge',
+      deviceKind: 'windows',
+    });
+  });
+
+  it('prefers Samsung Internet over generic Chromium on Android', () => {
+    // It does fire beforeinstallprompt, but installs via a Play-Protect-flagged
+    // pipeline, so it must not be treated as plain Chrome.
+    expect(detect(UA.androidSamsung).browserFamily).toBe('samsung');
+  });
+
+  it('detects Kindle Fire as Silk, not as Chromium, even though the UA says Android', () => {
+    expect(detect(UA.kindleSilk).browserFamily).toBe('silk');
+  });
+
+  it('treats every iOS browser as WebKit and records which one it is', () => {
+    expect(detect(UA.iphoneSafari)).toMatchObject({
+      browserFamily: 'ios',
+      iOSBrowser: 'safari',
+      deviceKind: 'phone',
+    });
+    expect(detect(UA.iphoneChrome)).toMatchObject({
+      browserFamily: 'ios',
+      iOSBrowser: 'chrome',
+    });
+  });
+
+  it('detects iPadOS, which reports itself as a Mac', () => {
+    // No touch points in this fixture, so use the platform hint the browser
+    // actually provides for an iPad.
+    expect(detect(UA.ipadSafari, { platform: 'iPad', maxTouchPoints: 5 })).toMatchObject({
+      browserFamily: 'ios',
+      deviceKind: 'tablet',
+    });
+  });
+
+  it('detects desktop Safari, which cannot install a web app', () => {
+    expect(detect(UA.macSafari).browserFamily).toBe('safari-desktop');
+  });
+
+  it('uses the native-prompt capability as a fallback for an unknown Chromium UA', () => {
+    const r = detect('SomeCustomBrowser/1.0', { nativePromptSupported: true });
+    expect(r.browserFamily).toBe('chromium');
   });
 });
 

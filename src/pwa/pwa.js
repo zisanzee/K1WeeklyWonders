@@ -153,6 +153,14 @@ function detectNativePromptSupported() {
   return 'onbeforeinstallprompt' in window;
 }
 
+// True for an Android device. Used only to pick the right WORDING for the manual
+// Chromium guide: the menu path for installing a site is completely different on
+// Android ("⋮ → Add to Home screen") from desktop ("⋮ → Cast, save and share →
+// Install…"). Pure so it can be unit-tested.
+export function isAndroidPlatform({ userAgent = '' } = {}) {
+  return /Android/i.test(userAgent);
+}
+
 // True for iOS and iPadOS. These never fire beforeinstallprompt; install is a
 // manual Share → Add to Home Screen. iPadOS 13+ reports itself as a Mac in the
 // UA, so it is caught via maxTouchPoints (a real Mac has none). Pure so it can
@@ -172,12 +180,94 @@ export function isIosPlatform({
   return platform === 'MacIntel' && maxTouchPoints > 1;
 }
 
-function detectIos() {
-  if (typeof window === 'undefined') return false;
-  return isIosPlatform({
-    platform: navigator.platform || '',
+// ---------------------------------------------------------------------------
+// DEVICE + BROWSER CLASSIFICATION
+// ---------------------------------------------------------------------------
+// One pure pass that answers "which install guide does this visitor need?".
+// Kept separate from the guides themselves so both halves are testable: this
+// decides WHICH, `installGuideFor` decides WHAT it says.
+//
+// The reason it is this detailed: the install flow is genuinely different on
+// every one of these, and generic wording sends people hunting through menus
+// that do not contain what we told them to look for (that was the "Cast, save
+// and share" on Android bug). Every branch below corresponds to a real,
+// different set of taps.
+//
+// Order matters. iOS is first because iPadOS reports itself as "MacIntel", and
+// every iOS browser is WebKit (so "is this Safari?" decides whether installing
+// is possible at all). Samsung must precede the generic Chromium branch because
+// it does fire beforeinstallprompt yet installs via a Play-Protect-flagged
+// pipeline. Kindle Fire must precede Android because its UA also says Android.
+export function detectInstallDevice({
+  userAgent = '',
+  platform = '',
+  maxTouchPoints = 0,
+  nativePromptSupported = false,
+} = {}) {
+  const ua = userAgent;
+  const ios = isIosPlatform({ platform, userAgent: ua, maxTouchPoints });
+
+  if (ios) {
+    // All of these are WebKit shells. Only Safari can add to the Home Screen.
+    const iOSBrowser = /CriOS/.test(ua)
+      ? 'chrome'
+      : /FxiOS/.test(ua)
+        ? 'firefox'
+        : /EdgiOS/.test(ua)
+          ? 'edge'
+          : /OPiOS|OPT\//.test(ua)
+            ? 'opera'
+            : 'safari';
+    return {
+      browserFamily: 'ios',
+      deviceKind: /iPad|MacIntel/.test(platform) || /iPad/.test(ua) ? 'tablet' : 'phone',
+      iOSBrowser,
+      nativePromptSupported,
+    };
+  }
+
+  const kindle = /Silk\//.test(ua) || /KF[A-Z]{2,}/.test(ua);
+  const android = /Android/i.test(ua);
+  const mac = /Macintosh/.test(ua) || platform === 'MacIntel';
+  const chromeOS = /CrOS/.test(ua);
+
+  let browserFamily = 'other';
+  if (/SamsungBrowser\//.test(ua)) browserFamily = 'samsung';
+  else if (kindle) browserFamily = 'silk';
+  else if (/(Edg|EdgA|EdgiOS)\//.test(ua)) browserFamily = 'edge';
+  else if (/(OPR|OPiOS|OPT)\//.test(ua)) browserFamily = 'opera';
+  else if (/Firefox\/|FxiOS/.test(ua) && !/Seamonkey/.test(ua)) browserFamily = 'firefox';
+  else if (nativePromptSupported || /Chrome\/|Chromium\//.test(ua)) {
+    browserFamily = 'chromium';
+  } else if (/Version\/.*Safari\//.test(ua) && !nativePromptSupported) {
+    // Desktop Safari: has no install API and cannot install a web app at all.
+    browserFamily = 'safari-desktop';
+  }
+
+  const deviceKind = android
+    ? /Mobile/.test(ua)
+      ? 'phone'
+      : 'tablet'
+    : chromeOS
+      ? 'chromebook'
+      : mac
+        ? 'mac'
+        : /Windows/.test(ua)
+          ? 'windows'
+          : 'desktop';
+
+  return { browserFamily, deviceKind, iOSBrowser: null, nativePromptSupported };
+}
+
+function detectInstallDeviceNow() {
+  if (typeof window === 'undefined') {
+    return { browserFamily: 'other', deviceKind: 'desktop', iOSBrowser: null };
+  }
+  return detectInstallDevice({
     userAgent: navigator.userAgent || '',
+    platform: navigator.platform || '',
     maxTouchPoints: navigator.maxTouchPoints || 0,
+    nativePromptSupported: detectNativePromptSupported(),
   });
 }
 
@@ -202,19 +292,38 @@ export function isSamsungInternet({ userAgent = '' } = {}) {
   return /SamsungBrowser\//.test(userAgent);
 }
 
-function detectSamsung() {
-  if (typeof window === 'undefined') return false;
-  return isSamsungInternet({ userAgent: navigator.userAgent || '' });
-}
-
-// Whether the app can be installed on this device by ANY route. Chromium (via
-// beforeinstallprompt) and iOS/iPadOS (via the Share sheet) both qualify; a
-// desktop Safari or any browser we cannot guide does not.
+// Whether the app can be installed on this device by ANY route.
+//
+// This is the single gate that decides whether the install button exists AT ALL,
+// so it is the one place that must be right: a device that cannot install must
+// never see the affordance, because a button that leads nowhere is worse than no
+// button (the user hunts for a menu item that is not there).
+//
+// Takes the whole device classification so the rule lives here, testable, rather
+// than being spread across the caller:
+//   - iOS / iPadOS: only SAFARI can add to the Home Screen. Chrome, Firefox,
+//     Edge and Opera on iOS are WebKit shells with no such menu item, so they
+//     cannot install even though they are "iOS".
+//   - macOS Safari: no install API and no menu item for web apps.
+//   - Amazon Silk (Kindle Fire): cannot install a PWA at all.
+//   - everything else: depends on the browser actually exposing
+//     beforeinstallprompt (i.e. Chromium).
+//
+// `ios` is kept as an optional override for callers/tests that only know the
+// platform, and is treated as "iOS Safari".
 export function computeInstallSupported({
-  ios = false,
+  browserFamily,
+  iOSBrowser = 'safari',
   nativePromptSupported = false,
+  ios = false,
 } = {}) {
-  return Boolean(ios || nativePromptSupported);
+  // Platform-only callers: "iOS" from an older source means iOS Safari.
+  const family = browserFamily ?? (ios ? 'ios' : 'other');
+
+  if (family === 'ios') return iOSBrowser === 'safari';
+  if (family === 'safari-desktop') return false; // no install route on macOS
+  if (family === 'silk') return false; // Kindle Fire cannot install PWAs
+  return Boolean(nativePromptSupported);
 }
 
 // GPU families that cannot run the frosted-glass effect at a usable frame rate.
@@ -359,8 +468,16 @@ export const usePwaStore = create((set) => ({
   // --- install capability ---
   standalone: false,
   installedHint: false,
-  // Browser family the guide is written for: 'chromium' | 'ios' | 'other'.
-  platform: 'other',
+  // Browser family, from detectInstallDevice(): 'chromium' | 'ios' | 'firefox'
+  // | 'edge' | 'opera' | 'samsung' | 'silk' | 'safari-desktop' | 'other'.
+  browserFamily: 'other',
+  // Form factor: 'phone' | 'tablet' | 'chromebook' | 'mac' | 'windows' |
+  // 'desktop'. Combined with browserFamily this picks the exact menu path.
+  deviceKind: 'desktop',
+  // Which browser on iOS: 'safari' | 'chrome' | 'firefox' | 'edge' | 'opera'.
+  // Only Safari can add to the Home Screen, so this decides whether installing
+  // is even possible on that device.
+  iOSBrowser: 'safari',
   // Whether install is possible here by any route (Chromium prompt OR iOS
   // Share sheet). Drives button visibility; readiness only picks the action.
   installSupported: false,
@@ -398,7 +515,10 @@ export const usePwaStore = create((set) => ({
     set({ installedHint: false });
   },
   setInstalledHint: (installedHint) => set({ installedHint }),
-  setPlatform: (platform) => set({ platform }),
+  // One setter for the whole classification, so the two fields that must agree
+  // can never be updated independently.
+  setInstallDevice: ({ browserFamily, deviceKind, iOSBrowser }) =>
+    set({ browserFamily, deviceKind, iOSBrowser }),
   setInstallSupported: (installSupported) => set({ installSupported }),
   setNativePromptSupported: (nativePromptSupported) =>
     set({ nativePromptSupported }),
@@ -476,37 +596,112 @@ export function useInstallOffer() {
   });
 }
 
-// Which install action the button should take, given what the browser offers.
-// Pure, so the five guides are unit-testable without a DOM.
+// Which install guide the button should show, given what the browser offers.
+// Pure, so every guide is unit-testable without a DOM.
 //
-//   'native'       → fire the captured Chromium prompt.
-//   'ios'          → Share → Add to Home Screen (iPad/iPhone, any browser).
-//   'firefox'      → Firefox menu → Install (Firefox never fires the event).
-//   'samsung'      → explain the Play Protect scan dialog FIRST, then install.
-//   'chromium'     → Chromium menu steps (supported but engagement-gated).
+// Every value below is a real, DIFFERENT set of taps — that is the whole point.
+// Generic wording ("open the browser menu and choose Install") is what sent an
+// Android user looking for Chrome's desktop-only "Cast, save and share" item.
 //
-// 'samsung' deliberately WINS over a ready native prompt: firing that prompt
-// straight away is exactly what drops a teacher onto Google's "this app hasn't
-// been seen before" screen with no context. Opening the short explanation first
-// costs one extra tap and turns an abandoned install into a completed one.
+//   native            Chrome/Edge with a captured prompt → ONE TAP.
+//   samsung           Samsung Internet → explain Play Protect, then install.
+//   ios-safari        iPhone/iPad Safari → Share → Add to Home Screen.
+//   ios-chrome        Chrome on iOS → must use Safari instead.
+//   ios-firefox       Firefox on iOS → must use Safari instead.
+//   ios-edge          Edge on iOS → must use Safari instead.
+//   ios-opera         Opera on iOS → must use Safari instead.
+//   chromium-android  Chrome on Android → ⋮ → Add to Home screen.
+//   chromium-desktop  Chrome on Windows/Linux → ⋮ → Cast, save and share.
+//   chromium-mac      Chrome on macOS → install app from the ⋮ menu.
+//   edge-android      Edge on Android → ⋮ → Add to phone.
+//   edge-desktop      Edge on Windows → ⋯ → Apps → Install this site.
+//   edge-mac          Edge on macOS → ⋯ → Apps → Install this site.
+//   firefox-android   Firefox on Android → ⋮ → Install.
+//   firefox-desktop   Firefox on Windows/macOS → ☰ → Install.
+//   safari-desktop    macOS Safari → cannot install; explain that clearly.
+//   silk              Amazon Kindle Fire → cannot install; explain that clearly.
+//
+// PRIORITY — a real prompt beats every instruction sheet, EXCEPT on Samsung
+// Internet, where firing it cold lands a teacher on Google's "this app hasn't
+// been seen before" scan screen with no context and they abandon the install.
+// Browsers that cannot install at all are answered before the prompt check,
+// because they never fire one.
 export function resolveInstallTarget({
   nativePromptReady = false,
-  platform = 'other',
+  browserFamily = 'other',
+  deviceKind = 'desktop',
+  iOSBrowser = 'safari',
+  // Back-compat aliases: `platform`/`iosBrowser`/`android` were the previous
+  // shape of this argument and are still carried by the store.
+  platform,
+  iosBrowser,
+  android,
 } = {}) {
-  if (platform === 'ios') return 'ios';
-  if (platform === 'firefox') return 'firefox';
-  if (platform === 'samsung') return 'samsung';
+  // Accept the older call shape so a stale caller cannot silently fall through
+  // to the wrong guide.
+  if (platform && browserFamily === 'other') {
+    if (platform === 'ios') {
+      browserFamily = 'ios';
+      iOSBrowser = iosBrowser ?? iOSBrowser;
+    } else if (platform === 'samsung') browserFamily = 'samsung';
+    else if (platform === 'firefox') browserFamily = 'firefox';
+    else if (platform === 'chromium') browserFamily = 'chromium';
+  }
+  if (android === true && deviceKind === 'desktop') {
+    deviceKind = 'phone';
+  }
+
+  const touch = deviceKind === 'phone' || deviceKind === 'tablet';
+
+  // --- browsers that can NEVER install a web app ----------------------------
+  // Answered first: none of these fire beforeinstallprompt, so asking about the
+  // prompt before this would be meaningless.
+  if (browserFamily === 'ios') {
+    // Every browser on iOS is WebKit; only Safari has "Add to Home Screen".
+    return iOSBrowser === 'safari' ? 'ios-safari' : `ios-${iOSBrowser}`;
+  }
+  if (browserFamily === 'safari-desktop') return 'safari-desktop';
+  if (browserFamily === 'silk') return 'silk';
+
+  // --- Samsung Internet: explain the Play Protect scan BEFORE the prompt -----
+  if (browserFamily === 'samsung') return 'samsung';
+
+  // --- a real prompt beats every instruction sheet ---------------------------
   if (nativePromptReady) return 'native';
-  return 'chromium';
+
+  // --- everything else: the exact menu path for its browser AND device -------
+  if (browserFamily === 'firefox') {
+    return touch ? 'firefox-android' : 'firefox-desktop';
+  }
+  if (browserFamily === 'edge') {
+    if (touch) return 'edge-android';
+    return deviceKind === 'mac' ? 'edge-mac' : 'edge-desktop';
+  }
+  if (browserFamily === 'opera') return 'chromium-desktop';
+  if (browserFamily === 'chromium') {
+    if (touch) return 'chromium-android';
+    return deviceKind === 'mac' ? 'chromium-mac' : 'chromium-desktop';
+  }
+
+  // Unknown browser: Chrome on a desktop is both the most common case and the
+  // least-wrong guess.
+  return 'chromium-desktop';
 }
 
 // The target for the CURRENT device. The button uses this to choose the label,
 // the guide text, and whether to fire the native prompt; it is separate from
 // useInstallOffer (visibility) because those are two different questions.
 export function useInstallTarget() {
-  const platform = usePwaStore((s) => s.platform);
+  const browserFamily = usePwaStore((s) => s.browserFamily);
+  const deviceKind = usePwaStore((s) => s.deviceKind);
+  const iOSBrowser = usePwaStore((s) => s.iOSBrowser);
   const nativePromptReady = usePwaStore((s) => s.nativePromptReady);
-  return resolveInstallTarget({ platform, nativePromptReady });
+  return resolveInstallTarget({
+    nativePromptReady,
+    browserFamily,
+    deviceKind,
+    iOSBrowser,
+  });
 }
 
 // The updater returned by registerSW. Kept at module scope so applyUpdate() can
@@ -675,28 +870,23 @@ export function initPwa() {
   store.setStandalone(standalone);
   store.setInstalledHint(installed);
 
-  // Work out which install guide this browser needs, once, at boot. Order
-  // matters: iOS is checked FIRST because iPadOS reports itself as a Mac in the
-  // UA, and on iOS the prompt is never supported anyway — so an iOS result must
-  // not be overwritten by the native-prompt detection.
-  const ios = detectIos();
+  // Work out which install guide this device needs, once, at boot. All of the
+  // detection lives in detectInstallDevice() so it stays unit-testable; this
+  // only stores the answer.
+  const device = detectInstallDeviceNow();
   const nativePromptSupported = detectNativePromptSupported();
-  const firefox =
-    !nativePromptSupported && /Firefox|FxiOS/.test(navigator.userAgent || '');
-  // Samsung Internet is checked before the Chromium fallback because it DOES
-  // support beforeinstallprompt — it just installs through a pipeline Play
-  // Protect flags (see isSamsungInternet).
-  const samsung = !ios && !firefox && detectSamsung();
-  const platform = ios
-    ? 'ios'
-    : firefox
-      ? 'firefox'
-      : samsung
-        ? 'samsung'
-        : 'chromium';
-  store.setPlatform(platform);
+  store.setInstallDevice(device);
   store.setNativePromptSupported(nativePromptSupported);
-  store.setInstallSupported(computeInstallSupported({ ios, nativePromptSupported }));
+  // Pass the WHOLE classification, not a pre-reduced `ios` flag: the rule
+  // (Safari-only on iOS, never on macOS Safari or Kindle Silk) lives inside
+  // computeInstallSupported so it cannot drift from the caller.
+  store.setInstallSupported(
+    computeInstallSupported({
+      browserFamily: device.browserFamily,
+      iOSBrowser: device.iOSBrowser,
+      nativePromptSupported,
+    })
+  );
 
   // Classify the device once, before first paint, and expose it as a document
   // attribute so CSS can downgrade the heavy decoration without React having to
@@ -1040,70 +1230,226 @@ export async function promptInstall() {
 // Per-target install guides. Pure and browser-free so they can be unit-tested
 // and kept in sync.
 //
-//   ios      — iPad/iPhone, ANY browser (all WebKit): Share → Add to Home
-//              Screen. This is the path iOS never automates.
-//   firefox  — Firefox has no beforeinstallprompt; install lives in the menu
-//              and the page must also have been visited enough to qualify.
-//   samsung  — Samsung Internet mints its own WebAPK, so Android interrupts the
-//              install with a Play Protect scan dialog. The guide explains that
-//              before it appears and offers a single "Continue" action (the
-//              popover fires the native prompt itself — see PwaBadges.jsx).
-//   chromium — Edge/Chrome when the prompt has not been emitted yet.
-const INSTALL_GUIDES = {
-  ios: {
-    title: 'Add to Home Screen',
+// These are the FALLBACK. They are only ever shown where the browser cannot do
+// a one-tap install, and each one names the menu path of the platform it is
+// shown on — the old `chromium` guide was desktop-only wording, so an Android
+// Chrome user was told to look for "Cast, save and share", which does not exist
+// on Android.
+//
+//   ios        — iPad/iPhone Safari: Share → Add to Home Screen.
+//   ios-other  — Chrome/Firefox/Edge ON iOS: they cannot add to the Home
+//                Screen, so the user must switch to Safari. Saying "Share →
+//                Add to Home Screen" here sends them hunting for a menu item
+//                that is not there.
+//   android    — Chrome/Edge on Android: ⋮ → Add to Home screen.
+//   firefox    — Firefox has no beforeinstallprompt; install lives in the menu
+//                and the page must also have been visited enough to qualify.
+//   samsung    — Samsung Internet mints its own WebAPK, so Android interrupts the
+//                install with a Play Protect scan dialog. The guide explains
+//                that before it appears and offers a single "Continue" action
+//                (the popover fires the native prompt itself — see PwaBadges).
+//   chromium   — DESKTOP Edge/Chrome when the prompt has not been emitted.
+// THE GUIDE COPY.
+//
+// Rules this content follows, because the reader is a teacher or a parent on a
+// phone, often mid-lesson:
+//   - 3 steps maximum, 4 only when a browser switch is genuinely required.
+//   - `title` names the DEVICE and BROWSER, so the reader can confirm at a
+//     glance that they are looking at the right instructions.
+//   - `look` is the exact word or icon to look for. Menu labels differ between
+//     iOS/Android/desktop and between app versions, so pointing at the label is
+//     what actually gets someone unstuck.
+//   - `note` carries one short caveat, never a second set of instructions.
+// Every set of steps below is a different sequence of taps; none is a rewording
+// of another.
+export const INSTALL_GUIDES = {
+  // --- iPhone / iPad -------------------------------------------------------
+  'ios-safari': {
+    title: 'Install on iPhone or iPad',
+    look: 'the Share button — a square with an arrow pointing up',
     steps: [
-      'Open this page in Safari.',
-      'Tap the Share button (the square with an arrow).',
+      'Tap Share (in the bar at the bottom, or the top on iPad).',
       'Scroll down and tap “Add to Home Screen”.',
-      'Tap “Add” — the EZ Wonders icon appears on your home screen.',
+      'Tap “Add”.',
     ],
-    note: 'Launch it from the new icon to get the full-screen app.',
+    note: 'Open EZ Wonders from the new icon to get the full-screen app.',
   },
-  firefox: {
-    title: 'Install EZ Wonders',
+  // Every other iOS browser is a WebKit shell with no Home Screen support, so
+  // the honest answer is "switch to Safari" — not steps that lead nowhere.
+  'ios-chrome': {
+    title: 'Install from Chrome on iPhone or iPad',
+    look: 'the Share button at the top right',
     steps: [
-      'Open the Firefox menu (☰ in the top-right, or ⋯ on mobile).',
-      'Choose “Install” (desktop) or “Add to Home screen” (Android).',
-      'Confirm — EZ Wonders opens without browser bars.',
+      'Tap the address bar and Copy the link.',
+      'Open Safari and paste it in.',
+      'In Safari, tap Share → “Add to Home Screen” → “Add”.',
     ],
-    note: 'If you do not see Install, visit the site a little longer first.',
+    note: 'Chrome on iPhone and iPad cannot add apps to the Home Screen — only Safari can.',
   },
-  // Samsung Internet only. Keep the wording calm and specific: the goal is that
-  // a teacher who reaches Android's scan dialog recognises it instead of
-  // pressing "Don't install app". "Continue" is rendered as a real button only
-  // when the browser has handed us a prompt to fire.
+  'ios-firefox': {
+    title: 'Install from Firefox on iPhone or iPad',
+    look: 'the Share button at the bottom',
+    steps: [
+      'Tap the address bar and Copy the link.',
+      'Open Safari and paste it in.',
+      'In Safari, tap Share → “Add to Home Screen” → “Add”.',
+    ],
+    note: 'Firefox on iPhone and iPad cannot add apps to the Home Screen — only Safari can.',
+  },
+  'ios-edge': {
+    title: 'Install from Edge on iPhone or iPad',
+    look: 'the Share button at the bottom',
+    steps: [
+      'Tap the address bar and Copy the link.',
+      'Open Safari and paste it in.',
+      'In Safari, tap Share → “Add to Home Screen” → “Add”.',
+    ],
+    note: 'Edge on iPhone and iPad cannot add apps to the Home Screen — only Safari can.',
+  },
+  'ios-opera': {
+    title: 'Install from Opera on iPhone or iPad',
+    look: 'the Share button in the toolbar',
+    steps: [
+      'Tap the address bar and Copy the link.',
+      'Open Safari and paste it in.',
+      'In Safari, tap Share → “Add to Home Screen” → “Add”.',
+    ],
+    note: 'Opera on iPhone and iPad cannot add apps to the Home Screen — only Safari can.',
+  },
+
+  // --- Android -------------------------------------------------------------
+  'chromium-android': {
+    title: 'Install on Android (Chrome)',
+    look: 'the ⋮ menu at the top right of Chrome',
+    steps: [
+      'Tap ⋮, then tap “Add to Home screen”.',
+      'Tap “Install”.',
+    ],
+    note: 'If Play Protect asks to scan the app first, that is a routine check, not a warning about this app.',
+  },
+  'edge-android': {
+    title: 'Install on Android (Edge)',
+    look: 'the ⋮ menu at the bottom right of Edge',
+    steps: [
+      'Tap ⋮, then tap “Add to phone”.',
+      'Tap “Install” (or “Add”).',
+    ],
+    note: 'If you only see “Add to phone”, Edge will create a shortcut to this page instead of a full app — that still works.',
+  },
+  'firefox-android': {
+    title: 'Install on Android (Firefox)',
+    look: 'the ⋮ menu at the top right',
+    steps: [
+      'Tap ⋮, then tap “Install”.',
+      'Tap “Add to Home screen” to confirm.',
+    ],
+    note: 'If “Install” is missing, open the site once more — Firefox only offers it after a repeat visit.',
+  },
+
+  // --- macOS ---------------------------------------------------------------
+  'chromium-mac': {
+    title: 'Install on Mac (Chrome)',
+    look: 'the ⋮ menu at the top right, next to the address bar',
+    steps: [
+      'Click ⋮, then choose “Cast, save and share”.',
+      'Click “Install page as app…”.',
+      'Click “Install”.',
+    ],
+    note: 'Recent Chrome versions also show a small install icon at the right of the address bar.',
+  },
+  'edge-mac': {
+    title: 'Install on Mac (Edge)',
+    look: 'the ⋯ menu at the top right',
+    steps: [
+      'Click ⋯, then choose “Apps”.',
+      'Click “Install this site as an app”.',
+      'Click “Install”.',
+    ],
+    note: 'The app then opens from Launchpad or Spotlight.',
+  },
+  'firefox-desktop': {
+    title: 'Install on a computer (Firefox)',
+    look: 'the ☰ menu at the top right',
+    steps: [
+      'Click ☰, then choose “Install” (Windows) or “Add to Dock” (Mac).',
+      'Click “Install” to confirm.',
+    ],
+    note: 'If “Install” is missing, visit the site a second time — Firefox only offers it after a repeat visit.',
+  },
+
+  // --- Windows / Linux / ChromeOS -----------------------------------------
+  'chromium-desktop': {
+    title: 'Install on a computer (Chrome)',
+    look: 'the ⋮ menu at the top right, next to the address bar',
+    steps: [
+      'Click ⋮, then choose “Cast, save and share”.',
+      'Click “Install page as app…”.',
+      'Click “Install”.',
+    ],
+    note: 'On a Chromebook this adds EZ Wonders to your shelf. Recent Chrome versions also show a small install icon at the right of the address bar.',
+  },
+  'edge-desktop': {
+    title: 'Install on a computer (Edge)',
+    look: 'the ⋯ menu at the top right',
+    steps: [
+      'Click ⋯, then choose “Apps”.',
+      'Click “Install this site as an app”.',
+      'Click “Install”.',
+    ],
+    note: 'The app then opens from the Start menu.',
+  },
+
+  // --- Samsung Internet ----------------------------------------------------
+  // Keep the wording calm and specific: the goal is that a teacher who reaches
+  // Android's scan dialog recognises it instead of pressing "Don't install app".
+  // "Continue" is rendered as a real button only when the browser has handed us
+  // a prompt to fire (see PwaBadges.jsx).
   samsung: {
     title: 'Install on Samsung Internet',
+    look: 'the ⋮ menu, then “Add page to”',
     steps: [
       'Tap “Continue”, then choose “Scan app” (or “Install without scanning”).',
-      'Android may say Play Protect “hasn’t seen this app before”. That is a routine check for an app it has not scanned yet — it is not a virus warning.',
+      'Android may say Play Protect “hasn’t seen this app before” — that is a routine check, not a virus warning.',
       'Once it finishes, the EZ Wonders icon appears on your home screen.',
     ],
     action: 'Continue',
-    note: 'To avoid the check entirely, install from Chrome instead (menu ⋮ → Add to Home screen).',
+    note: 'To skip the check entirely, install from Chrome instead.',
   },
-  chromium: {
-    title: 'Install EZ Wonders',
+
+  // --- devices where installing is not possible at all ---------------------
+  // Being explicit is better than a dead button: these people should stop
+  // hunting for a menu item that does not exist.
+  'safari-desktop': {
+    title: 'Add EZ Wonders to your Dock',
+    look: 'the Share button in the Safari toolbar',
     steps: [
-      'Open the browser menu (⋯ in Edge, ⋮ in Chrome).',
-      'Choose “Apps” (Edge) or “Cast, save and share” (Chrome).',
-      'Pick “Install this site as an app”.',
+      'Click Share in the Safari toolbar.',
+      'Choose “Add to Dock”.',
     ],
-    // The same Play Protect dialog is now reported on Chrome under recent
-    // Android versions, so the reassurance belongs here too — see
-    // isSamsungInternet for why the dialog exists at all.
-    note: 'Then open it from your Start menu or home screen. On Android, Play Protect may ask to scan the app first — that is a routine check, not a virus warning.',
+    note: 'If “Add to Dock” is missing, update macOS to Sonoma or later. EZ Wonders still works normally in a Safari tab.',
+  },
+  silk: {
+    title: 'Open EZ Wonders in Chrome',
+    look: 'the Chrome app on your Fire tablet',
+    steps: [
+      'Tap the address bar and Copy this page’s link.',
+      'Open the Chrome app and paste it in.',
+      'Tap ⋮ → “Add to Home screen” → “Install”.',
+    ],
+    note: 'The Kindle Fire browser (Silk) cannot install web apps.',
   },
 };
 
-// Public accessor kept for compatibility and tests; returns the Chromium steps.
+// Public accessor kept for compatibility and tests; returns the desktop Chrome
+// steps, which is the historically expected answer.
 export function manualInstallInstructions() {
-  return INSTALL_GUIDES.chromium.steps;
+  return INSTALL_GUIDES['chromium-desktop'].steps;
 }
 
 // The resolved guide (title, steps, footnote) for a button target. 'native'
-// means the browser installs itself, so no guide is needed.
+// means the browser installs the app itself, so no guide is needed — callers
+// must not render a sheet for it. Unknown targets fall back to desktop Chrome,
+// which is both the most common case and the least misleading.
 export function installGuideFor(target) {
-  return INSTALL_GUIDES[target] ?? INSTALL_GUIDES.chromium;
+  return INSTALL_GUIDES[target] ?? INSTALL_GUIDES['chromium-desktop'];
 }

@@ -330,8 +330,12 @@ export const InstallButton = memo(function InstallButton() {
           <button
             type="button"
             onClick={handleClick}
+            // `promptReady` is 'native': the browser gave us a deferred prompt,
+            // so this is a ONE-TAP install. Every other target opens a guide.
             aria-label={
-              promptReady ? 'Install EZ Wonders' : 'How to install EZ Wonders'
+              promptReady
+                ? 'Install EZ Wonders'
+                : 'How to install EZ Wonders — steps for this browser'
             }
             // Only an expand/collapse disclosure when the popover is the action.
             aria-expanded={promptReady ? undefined : stepsOpen}
@@ -350,6 +354,14 @@ export const InstallButton = memo(function InstallButton() {
               className="pointer-events-auto absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-slate-900/95 p-3 text-left text-[12px] leading-snug text-white shadow-2xl ring-1 ring-white/15 backdrop-blur"
             >
               <p className="mb-1.5 font-black">{guide.title}</p>
+              {/* `look` names the exact label or icon to hunt for. Menu wording
+                  changes between app versions, so the label is what actually
+                  gets someone unstuck — shown before the steps. */}
+              {guide.look && (
+                <p className="mb-1.5 text-white/70">
+                  Look for {guide.look}
+                </p>
+              )}
               <ol className="list-decimal space-y-1 pl-4">
                 {guide.steps.map((step) => (
                   <li key={step}>{step}</li>
