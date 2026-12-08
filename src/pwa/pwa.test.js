@@ -198,7 +198,9 @@ describe('shouldAutoApplyUpdate', () => {
   });
 
   it('never reloads a child mid-game, mid-form or on the panel', () => {
-    // This is the guarantee the whole 'prompt' registration type exists for.
+    // This is the guarantee the reload guard exists for. It used to rest on
+    // registerType 'prompt', but a waiting worker deadlocked old devices, so the
+    // worker now self-activates and THIS rule is what protects live work.
     expect(
       shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/47182' })
     ).toBe(false);

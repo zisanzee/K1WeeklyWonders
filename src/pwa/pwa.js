@@ -8,9 +8,13 @@
 //   - registering it (via the virtual module, dynamically imported so the
 //     workbox-window runtime is not part of the first-paint bundle),
 //   - deciding WHEN a deploy is taken, which is the whole update model:
-//       * the worker registers with registerType 'prompt', so a new deploy
-//         installs and then WAITS — it can never swap the app out from under a
-//         child mid-game (see vite.config.js);
+//       * the worker registers with registerType 'autoUpdate', so a new deploy
+//         ACTIVATES ITSELF the moment it installs. That is deliberate: 'prompt'
+//         deadlocked devices that were running an older build, because those
+//         pages carry old JS that can never send the skipWaiting message, so the
+//         worker waited for ever and the stale shell was served indefinitely;
+//       * activation does not interrupt anyone — it only changes which worker
+//         answers the next navigation. The RELOAD is what this module guards;
 //       * on the one screen where a reload costs nothing (AUTO_UPDATE_ROUTES:
 //         the home grid) a waiting update is applied straight away, with no
 //         prompt and nothing to tap. That is the normal path for almost every
@@ -849,13 +853,29 @@ async function registerWorker() {
         }
       },
 
-      onNeedRefresh() {
-        // A NEW update supersedes any snooze on an older one.
+      // With registerType 'autoUpdate' the new worker activates itself, and the
+      // virtual module calls THIS instead of onNeedRefresh. It fires once the new
+      // worker has taken control, i.e. the page is now running stale JS against
+      // a new shell — the one moment a reload is genuinely needed.
+      //
+      // We deliberately do NOT reload unconditionally. A reload here would throw
+      // away the round a child is playing or the form a teacher is filling in, so
+      // it goes through exactly the same rules as before: reload instantly on a
+      // free-to-reload route with nothing in progress, otherwise record the
+      // update and let the next navigation pick it up (see noteRoute). The app
+      // never reloads itself out from under someone mid-task.
+      onNeedReload() {
         usePwaStore.getState().clearRefreshSnooze();
         usePwaStore.getState().setNeedRefresh(true);
-        // Free-to-reload route? Then nobody should have to tap anything. This is
-        // the main path: a deploy lands, the home grid reloads itself onto the
-        // new build, and only someone mid-game ever sees a prompt.
+        autoUpdateIfSafe();
+      },
+
+      // Fired when an update is installed but not yet controlling (the 'prompt'
+      // path). Kept so a worker deployed by an older build still behaves if the
+      // register type ever changes back.
+      onNeedRefresh() {
+        usePwaStore.getState().clearRefreshSnooze();
+        usePwaStore.getState().setNeedRefresh(true);
         autoUpdateIfSafe();
       },
 
@@ -874,28 +894,43 @@ async function registerWorker() {
   }
 }
 
-// Activate the waiting worker and reload. Returns true when a reload was
+// Activate any waiting worker and reload. Returns true when a reload was
 // actually started, so callers (the automatic path especially) can tell
 // "reloading now" apart from "there was nothing to apply".
 //
-// updateSW(true) sends SKIP_WAITING to the waiting worker, and the generated
-// worker calls self.skipWaiting() on receipt (verified in the built sw.js).
+// updateSW(true) IS A NO-OP UNDER registerType 'autoUpdate' — the virtual module
+// only wires its skipWaiting message in 'prompt' mode, so the old
+// `updateSW(true)` would do nothing here and the button would look dead again.
 //
-// THE RELOAD USED TO BE LEFT ENTIRELY TO THE LIBRARY, AND THAT IS WHY THE
-// PROMPT FELT DEAD. The virtual module reloads on its `controlling` event only
-// when `event.isUpdate === true`, which workbox-window derives from
-// `navigator.serviceWorker.controller` being present at register() time. A tab
-// that was opened before any worker controlled it (a first visit, or a tab
-// restored after the worker was cleared) therefore sent SKIP_WAITING and
-// nothing else happened: the new worker activated, the page kept running the
-// old build, and the button looked broken. So we no longer rely on it — we
-// listen for the controller change ourselves, with a short timeout as a floor,
-// and reload exactly once.
+// Posting SKIP_WAITING to the waiting worker is therefore a best-effort extra:
+// in 'autoUpdate' mode the generated worker calls self.skipWaiting() itself and
+// emits no SKIP_WAITING listener (verified against the built dist/sw.js — it
+// contains `self.skipWaiting()` but no message handler). It is kept because it
+// costs nothing and still helps a page running an older 'prompt' worker. The
+// RELOAD below is what actually completes the update in every case.
+//
+// The reload is not left to the library either. The virtual module reloads on
+// its own `controlling` event only when `event.isUpdate === true`, which
+// workbox-window derives from `navigator.serviceWorker.controller` existing at
+// register() time. A first-visit tab has no controller, so it would reload never.
+// We listen for `controllerchange` ourselves and reload exactly once.
 //
 // The guard matters: this is reachable from the toast, the automatic path and
 // the error boundary, and firing it twice in quick succession would race the
 // reload.
 let applyingUpdate = false;
+
+// Ask whatever worker is waiting to take over. Harmless when nothing is waiting.
+function promoteWaitingWorker() {
+  try {
+    const waiting = registrationRef?.waiting;
+    if (!waiting) return false;
+    waiting.postMessage({ type: 'SKIP_WAITING' });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function applyUpdate() {
   // NOTE: deliberately does NOT require updateSW. The original version returned
@@ -947,14 +982,20 @@ export function applyUpdate() {
     /* no service worker support — the timeout below still reloads */
   }
 
-  if (hasSomethingToApply && updateSW) {
-    updateSW(true);
+  if (hasSomethingToApply) {
+    // Post SKIP_WAITING straight to the waiting worker (updateSW(true) is a
+    // no-op in 'autoUpdate' mode), then also ask the library, so this works
+    // whichever register type the page happens to be running under.
+    promoteWaitingWorker();
+    updateSW?.(true);
     // Normally skipWaiting + clientsClaim reloads us within a few hundred
     // milliseconds. If nothing arrives (activation failed, or no
     // controllerchange), reload anyway rather than stranding the app on the
     // old build behind a button that appears dead.
     setTimeout(reloadOnce, 1200);
   } else {
+    // Nothing waiting: a plain navigation fetches the current deploy, which is
+    // correct and is what keeps Refresh working on every device.
     setTimeout(reloadOnce, 0);
   }
 

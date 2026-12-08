@@ -31,10 +31,12 @@ import { VitePWA } from "vite-plugin-pwa";
 //   - Phaser, the games, the badge exporter and the audio are runtime-cached
 //     (CacheFirst) so the SECOND play is instant but nobody downloads them up
 //     front. A classroom that never opens a game never downloads a game.
-//   - registerType 'prompt' (never auto skipWaiting) so a new worker cannot
-//     seize control mid-lesson. src/pwa.js decides when to accept it: silently
-//     on the home grid, as a toast anywhere that reloading would cost someone
-//     a round, a form, or typed answers.
+//   - registerType 'autoUpdate' so a new worker ACTIVATES ITSELF. It used to be
+//     'prompt', which deadlocked real phones: a device running an old build has
+//     old JS that can never send the skipWaiting message, so the worker waited
+//     for ever and the stale precached shell was served indefinitely. The reload
+//     decision now lives entirely in src/pwa.js, which refuses to reload while a
+//     game, a modal or a text field is in progress.
 //   - NO API is ever cached. Auth hydrate and maintenance polling are live
 //     reads; a cached auth/maintenance response would sign a student into a
 //     stale class or hide a live maintenance lockout.
@@ -71,12 +73,24 @@ export default defineConfig({
     tailwindcss(),
 
     VitePWA({
-      // 'prompt': a new worker installs and then WAITS. It never auto-activates
-      // mid-session, so a deploy can never reload a child out of a round. The
-      // decision to apply it is made in src/pwa.js, which accepts it silently
-      // on the home grid (AUTO_UPDATE_ROUTES) and offers a toast everywhere
-      // else — see the UPDATE MODEL note at the top of that file.
-      registerType: "prompt",
+      // 'autoUpdate': the generated worker calls self.skipWaiting() on install,
+      // so a deployed update ACTIVATES ITSELF and claims open pages.
+      //
+      // THIS WAS 'prompt' AND THAT DEADLOCKED REAL DEVICES. With 'prompt', a new
+      // worker installs and then waits for a message that only our page code
+      // sends. Any device still running an OLD build has old JS that cannot send
+      // that message, so it waited for ever: the phone kept being served the
+      // stale precached index.html, which pointed at a stylesheet URL that had
+      // since been broken, and refreshing changed nothing. Only Ctrl+Shift+R
+      // (which bypasses the worker) recovered it.
+      //
+      // 'autoUpdate' fixes that at the source: the NEW worker activates itself,
+      // so the next navigation is served the new shell even if the running page
+      // is ancient. Nothing reloads behind the user's back — the reload decision
+      // lives in src/pwa.js (onNeedReload), which refuses to reload while a game,
+      // a modal or a text field is in progress and lets the next navigation pick
+      // the new build up instead.
+      registerType: "autoUpdate",
 
       // The hand-maintained public/site.webmanifest is the ONLY manifest.
       manifest: false,
@@ -95,16 +109,19 @@ export default defineConfig({
         //      registration.update() in src/pwa.js). It differs, so the new
         //      worker INSTALLS and PRECACHES the new shell, then moves to
         //      `waiting`. Nothing the user sees changes.
-        //   2. `waiting` fires onNeedRefresh -> the "update ready" toast.
-        //   3. The user taps Refresh -> messageSkipWaiting() -> the new worker
-        //      activates -> clientsClaim makes it control THIS page -> the
-        //      updater reloads onto the new build.
+        //   1. The new worker installs, precaches the new shell, and calls
+        //      self.skipWaiting() itself (registerType 'autoUpdate'), so it
+        //      activates and clientsClaim makes it control THIS page.
+        //   2. The virtual module fires onNeedReload.
+        //   3. src/pwa.js decides what to do: reload now on the home grid if
+        //      nothing is in progress, otherwise remember the update and let the
+        //      next navigation land on the new build.
         //
-        // The point of 'prompt' is step 1: the OLD worker keeps serving the
-        // OLD index.html and the OLD (still-runtime-cached) chunks, which are
-        // mutually consistent. In-flight games finish on the build they
-        // started on. The app is never a mix of old and new code, and nothing
-        // reloads itself out from under a child.
+        // Activating immediately does NOT yank a game out from under a child.
+        // Activation only changes which worker answers the NEXT navigation/fetch;
+        // the already-running page keeps its loaded JS and its runtime-cached
+        // (content-hashed) chunks, which stay mutually consistent. The reload —
+        // the disruptive part — is the step src/pwa.js guards.
         //
         // clientsClaim: the new worker takes over the page the moment it
         // activates, so the reload in step 3 lands on the NEW build instead of

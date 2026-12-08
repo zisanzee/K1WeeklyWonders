@@ -9,11 +9,12 @@
 // depends on which build that device had loaded — which is why the same teacher
 // saw it on her phone and not her laptop.
 //
-// The normal path AVOIDS this entirely: registerType 'prompt' means the old
-// worker keeps serving a self-consistent old build until the user accepts the
-// update (see src/pwa.js and vite.config.js). This module is only the backstop
-// for the moments that model cannot cover — a chunk fetched for the first time
-// in the window between a deploy and the user accepting it.
+// The normal path AVOIDS this: a new worker activates itself
+// (registerType 'autoUpdate', see vite.config.js) and src/pwa.js takes the
+// reload at a moment that costs nobody anything, so a page is only ever a few
+// navigations behind and never a mix of two builds. This module is the backstop
+// for the case that cannot be avoided — a lazy chunk requested for the very
+// first time in the window between a deploy and the reload that picks it up.
 
 // Matches every phrasing the browsers actually produce for this class of fault.
 const CHUNK_ERROR_RE =
