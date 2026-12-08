@@ -7,8 +7,18 @@
 // and precaches ONLY the app shell. This module owns:
 //   - registering it (via the virtual module, dynamically imported so the
 //     workbox-window runtime is not part of the first-paint bundle),
-//   - exposing "a new version is ready" so the UI can offer an explicit refresh
-//     instead of the worker seizing control mid-lesson (registerType 'prompt'),
+//   - deciding WHEN a deploy is taken, which is the whole update model:
+//       * the worker registers with registerType 'prompt', so a new deploy
+//         installs and then WAITS — it can never swap the app out from under a
+//         child mid-game (see vite.config.js);
+//       * on the one screen where a reload costs nothing (AUTO_UPDATE_ROUTES:
+//         the home grid) a waiting update is applied straight away, with no
+//         prompt and nothing to tap. That is the normal path for almost every
+//         session, because a session both starts and ends on the home grid;
+//       * everywhere else (a game mid-round, the teacher panel, onboarding with
+//         typed answers, or a modal open on the home grid) the update is offered
+//         as a toast instead, and it is applied automatically the moment the
+//         user is back on the home grid with nothing in progress;
 //   - tracking online/offline so the app can say so,
 //   - the INSTALL capability model (see below).
 import { create } from 'zustand';
@@ -57,14 +67,48 @@ const INSTALLED_KEY = 'ezw.pwa.installed.v1';
 // there could sit on top of it. These are the entry points a visitor lands on.
 export const INSTALL_ROUTES = new Set(['/', '/teacher-onboarding']);
 
-// True when the current pathname is an entry surface. Normalises a trailing
-// slash and strips the query/hash so "/teacher-onboarding/" and
-// "/teacher-onboarding?x=1" both match.
-export function isInstallRoute(pathname) {
+// Surfaces where a waiting update is applied WITHOUT asking. This is exactly one
+// screen: the home grid, which every session starts and ends on, so reloading
+// there costs the user nothing.
+//
+// Deliberately NOT broad. A reload mid-game throws away the round a child is
+// playing, a reload on the teacher panel can discard a form someone is halfway
+// through, and /teacher-onboarding is a multi-step form with typed answers —
+// none of those are "free". Everywhere else the update is still found and
+// offered as a toast, and it is applied automatically the moment the user is
+// back on the home grid (see the UPDATE MODEL note at the top of the file).
+export const AUTO_UPDATE_ROUTES = new Set(['/']);
+
+// Normalises a pathname so "/x/", "/x?y=1" and "/x#z" all compare equal to
+// "/x", and "" means "/". Shared by every route-set check below, so two of
+// them can never disagree about what a path is.
+export function normalisePath(pathname) {
   const raw = pathname || '/';
   const path = raw.split('?')[0].split('#')[0];
-  const normalised = path.length > 1 ? path.replace(/\/$/, '') : path;
-  return INSTALL_ROUTES.has(normalised);
+  return path.length > 1 ? path.replace(/\/$/, '') : path;
+}
+
+// True when the current pathname is an entry surface.
+export function isInstallRoute(pathname) {
+  return INSTALL_ROUTES.has(normalisePath(pathname));
+}
+
+// True when reloading on this route is free — i.e. the page may update itself.
+export function isAutoUpdateRoute(pathname) {
+  return AUTO_UPDATE_ROUTES.has(normalisePath(pathname));
+}
+
+// The pure rule behind the automatic update. Kept separate (and tested) so the
+// "never reload a child mid-game" guarantee cannot be lost in the plumbing:
+//   - a worker must actually be waiting (nothing to apply otherwise),
+//   - the route must be a free-to-reload one,
+//   - and we must not be inside the loop-guard cooldown (see AUTO_UPDATE_KEY).
+export function shouldAutoApplyUpdate({
+  hasWaiting = false,
+  pathname,
+  cooling = false,
+} = {}) {
+  return Boolean(hasWaiting) && !cooling && isAutoUpdateRoute(pathname);
 }
 
 function readInstalledHint() {
@@ -307,10 +351,15 @@ export const usePwaStore = create((set) => ({
   // --- update / offline readiness ---
   // needRefresh is TRUE for as long as a new worker is installed and waiting —
   // it is a statement of fact, not of whether the toast is on screen. The
-  // toast's visibility is needRefresh AND NOT refreshSnoozed.
+  // toast's visibility is needRefresh AND NOT refreshSnoozed AND NOT
+  // autoApplying.
   needRefresh: false,
   // The user pressed "Later": hide the toast, but do NOT forget the update.
   refreshSnoozed: false,
+  // True only once this tab has started reloading itself to apply an update.
+  // It hides the toast at that instant, so nobody on the home grid sees a
+  // "Refresh?" button flash up for half a second before the reload.
+  autoApplying: false,
   offlineReady: false,
 
   setOnline: (online) => set({ online }),
@@ -333,6 +382,7 @@ export const usePwaStore = create((set) => ({
   setInstallEvent: (installEvent) =>
     set({ installEvent, nativePromptReady: Boolean(installEvent) }),
   setNeedRefresh: (needRefresh) => set({ needRefresh }),
+  setAutoApplying: (autoApplying) => set({ autoApplying }),
   // Snooze the toast WITHOUT forgetting that an update is waiting. It comes
   // back on its own if the user stays on the page (see REFRESH_SNOOZE_MS) and
   // sooner if they leave and return to the tab.
@@ -378,10 +428,16 @@ export function useLowPower() {
 }
 
 // The pure rule for whether the update prompt is on screen: an update must be
-// waiting, and the user must not have snoozed it. Kept separate (and tested) so
-// the "Later" behaviour cannot silently regress to forgetting the update.
-export function shouldShowUpdatePrompt({ needRefresh, refreshSnoozed }) {
-  return Boolean(needRefresh) && !refreshSnoozed;
+// waiting, the user must not have snoozed it, and this tab must not already be
+// reloading to apply it. Kept separate (and tested) so neither the "Later"
+// behaviour (which must never forget the update) nor the automatic path (which
+// must never flash a toast before it reloads) can silently regress.
+export function shouldShowUpdatePrompt({
+  needRefresh,
+  refreshSnoozed,
+  autoApplying,
+}) {
+  return Boolean(needRefresh) && !refreshSnoozed && !autoApplying;
 }
 
 // The single source of truth for whether the install button renders.
@@ -434,6 +490,150 @@ export function useInstallTarget() {
 // ask the SAME registration to activate its waiting worker — calling
 // registerSW() again would create a second registration.
 let updateSW = null;
+
+// The live registration, so the update machinery can ask the browser the
+// factual question "is there a worker waiting?" instead of trusting a flag. The
+// flag can be out of date: a tab opened while an update was already waiting only
+// learns about it through workbox's replayed `waiting` event, and a tab whose
+// worker was promoted elsewhere never hears about it at all.
+let registrationRef = null;
+
+// The route this tab is on. React Router navigations are pushed into this via
+// noteRoute() (see PwaBadges), and plain loads read it straight from
+// window.location, so the auto-update rule always has a current answer.
+let currentRoute =
+  typeof window === 'undefined' ? '/' : normalisePath(window.location.pathname);
+
+// Loop guard for the automatic path, mirroring staleChunkRecovery's: if a
+// reload onto the "new" build finds another waiting worker (a deploy racing a
+// deploy, or an activation that silently failed) the tab would reload for ever.
+// One auto-reload per cooldown window; after that the toast takes over and the
+// user decides.
+const AUTO_UPDATE_KEY = 'ezw.pwa.auto-update-at';
+const AUTO_UPDATE_COOLDOWN_MS = 60 * 1000;
+
+function autoUpdateCooling(now = Date.now()) {
+  try {
+    const last = Number(sessionStorage.getItem(AUTO_UPDATE_KEY)) || 0;
+    return now - last < AUTO_UPDATE_COOLDOWN_MS;
+  } catch {
+    // Storage unavailable — one attempt is still better than never updating.
+    return false;
+  }
+}
+
+function markAutoUpdateAttempt(now = Date.now()) {
+  try {
+    sessionStorage.setItem(AUTO_UPDATE_KEY, String(now));
+  } catch {
+    /* non-fatal */
+  }
+}
+
+// True while the user's focus is in a field — someone is halfway through typing
+// a name, a search, or a note, and a reload would throw it away.
+function isUserTyping() {
+  if (typeof document === 'undefined') return false;
+  const el = document.activeElement;
+  if (!el) return false;
+  const tag = el.tagName;
+  return (
+    tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+  );
+}
+
+// True while a modal is open. The home grid is not always "just a grid": a
+// teacher can have the feedback composer, a "merge these students?" confirm or a
+// class dialog open ON it, and a reload would silently discard that. Any element
+// marked aria-modal (every dialog in this project uses it) blocks the update.
+function isModalOpen() {
+  if (typeof document === 'undefined') return false;
+  try {
+    return Boolean(
+      document.querySelector('[aria-modal="true"], dialog[open]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Pages that hold unsaved work can declare it: `setUpdateBlocked(true)` while
+// an editor is dirty. The automatic path then defers to the toast, so nobody
+// loses work to a deploy they never saw. Kept as a module flag rather than store
+// state so it cannot cause a render loop.
+let updateBlocked = false;
+
+export function setUpdateBlocked(blocked) {
+  updateBlocked = Boolean(blocked);
+}
+
+// Everything that makes "free to reload" untrue, regardless of route.
+function isReloadUnsafe() {
+  return updateBlocked || isUserTyping() || isModalOpen();
+}
+
+// Is there really a worker installed and waiting to take over?
+//
+// The store flag alone is not enough. It is set by onNeedRefresh, which workbox
+// only fires when it observes the worker install *during this page's lifetime*
+// — a tab restored after a deploy, or one whose registration was still pending
+// when the update landed, never sees it. So the live registration is asked
+// directly as well, and that is what makes the auto-update path reliable rather
+// than "usually works if you happen to reload".
+function hasWaitingUpdate() {
+  return Boolean(registrationRef?.waiting) || usePwaStore.getState().needRefresh;
+}
+
+// Applies a waiting update without asking, when that costs the user nothing.
+// Called from three places, which together cover every way a deploy can be
+// discovered: on boot / registration, when an update is found, and on every
+// navigation (so an update found mid-game is applied the moment the child taps
+// Home). Returns true when a reload was started.
+export function autoUpdateIfSafe() {
+  const { autoApplying } = usePwaStore.getState();
+  if (autoApplying) return false;
+  if (isReloadUnsafe()) return false;
+  const shouldApply = shouldAutoApplyUpdate({
+    hasWaiting: hasWaitingUpdate(),
+    pathname: currentRoute,
+    cooling: autoUpdateCooling(),
+  });
+  if (!shouldApply) return false;
+
+  // Set BEFORE applyUpdate so the toast cannot flash up for the half second
+  // between "we decided to reload" and the reload itself.
+  usePwaStore.getState().setAutoApplying(true);
+  const started = applyUpdate();
+  if (!started) {
+    usePwaStore.getState().setAutoApplying(false);
+    return false;
+  }
+  markAutoUpdateAttempt();
+  return true;
+}
+
+// Records the route this tab is on and tries the automatic update for it.
+// Called by PwaBadges on every React Router navigation — that is what makes an
+// update that arrived during a game apply the moment the child goes home,
+// instead of waiting for them to remember to refresh.
+// Minimum gap between navigation-triggered update checks. Without it, tapping
+// rapidly between the home grid and a game would fire a request on every hop;
+// with it, a navigation still turns "minutes of waiting" into "one navigation",
+// which is what matters.
+const NAV_CHECK_THROTTLE_MS = 30 * 1000;
+let lastNavCheckAt = 0;
+
+export function noteRoute(pathname) {
+  currentRoute = normalisePath(pathname);
+  // A navigation is also a good moment for a cheap update check: the child has
+  // just finished a round, and the poll interval alone can take minutes.
+  const now = Date.now();
+  if (now - lastNavCheckAt >= NAV_CHECK_THROTTLE_MS) {
+    lastNavCheckAt = now;
+    registrationRef?.update?.().catch(() => {});
+  }
+  autoUpdateIfSafe();
+}
 
 // Register once per page load. Safe to call repeatedly.
 let initialised = false;
@@ -527,32 +727,43 @@ export function initPwa() {
   scheduleWorkerRegistration();
 }
 
+// The `load` floor is not enough on its own. If ANY resource on the page stalls
+// (a school proxy holding an image, a Cloudinary request that never resolves)
+// the load event can be minutes late or never fire, and then the worker was
+// never registered — which is indistinguishable from "the update prompt is
+// broken", because with no registration there is nothing to find an update
+// with. So `load` is raced against a short timeout: whichever wins registers.
 function scheduleWorkerRegistration() {
   if (typeof window === 'undefined') return;
-  const start = () => registerWorker();
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    registerWorker();
+  };
   if (document.readyState === 'complete') {
     start();
     return;
   }
   window.addEventListener('load', start, { once: true });
+  // 6s: long enough that the worker stays off the critical path of a normal
+  // load, short enough that a stalled subresource cannot disable updates.
+  setTimeout(start, 6000);
 }
 
 // A deploy landing while a tab is open does NOT surface itself: the browser
 // only checks for a new worker on a navigation by default. Since this project
 // deploys often, waiting for the browser's own check would mean an open tab
-// quietly plays yesterday's build for up to an hour — the "the update prompt
-// only shows if I refresh" symptom. So we poll registration.update() ourselves.
+// quietly plays yesterday's build for hours — the "the update prompt only shows
+// if I refresh" symptom. So we poll registration.update() ourselves.
 //
-// 15 minutes is the balance: frequent enough that an actively-used tab learns
-// about a deploy on its own without a refresh, cheap enough to ignore (a
-// conditional GET of the ~2 KB sw.js). It is checked strictly while the tab is
-// VISIBLE and additionally on every return to the foreground, so a tab that is
-// backgrounded most of the time still gets a check the moment it is looked at.
-//
-// Discovering the update is deliberately kept non-disruptive: because the
-// worker uses registerType 'prompt', a found update installs and then WAITS.
-// It never takes over a running game — the user is asked first.
-const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+// Five minutes, not fifteen. The check is a conditional GET of the ~1–2 KB
+// sw.js while the tab is visible, which is negligible even on a school network,
+// and the previous fifteen-minute interval is exactly what made an update feel
+// like it never arrived: a child's whole session can be shorter than the gap
+// between checks. Every React Router navigation also triggers a check (see
+// noteRoute), so in practice an actively-used tab learns within one navigation.
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
 async function registerWorker() {
   try {
@@ -575,6 +786,7 @@ async function registerWorker() {
 
       onRegisteredSW(_swUrl, reg) {
         registration = reg;
+        registrationRef = reg;
         if (!reg) return;
 
         if (updateTimer) clearInterval(updateTimer);
@@ -582,6 +794,13 @@ async function registerWorker() {
           // Hidden tab only — see the comment above.
           if (document.visibilityState === 'visible') checkForUpdate();
         }, UPDATE_CHECK_INTERVAL_MS);
+
+        // Registering is itself the first chance to notice an update. A tab
+        // opened after a deploy, or one whose worker was promoted by another
+        // tab, only discovers the waiting worker here — this is the case the
+        // old code missed entirely, which is why the prompt sometimes never
+        // appeared at all. Try to apply it now if this route allows it.
+        autoUpdateIfSafe();
 
         // Returning to the tab is the natural moment to check, and it is the
         // case the interval alone would miss (a tab left open and then
@@ -600,6 +819,9 @@ async function registerWorker() {
             // snoozed prompt: the user's attention is here now, and an update
             // they dismissed an hour ago is still waiting.
             usePwaStore.getState().clearRefreshSnooze();
+            // And, if this is a free-to-reload route, apply it silently rather
+            // than making someone tap a button on the home screen.
+            autoUpdateIfSafe();
           };
           document.addEventListener('visibilitychange', onVisible);
           // `focus` as well: a window that was only partially covered never
@@ -612,6 +834,10 @@ async function registerWorker() {
         // A NEW update supersedes any snooze on an older one.
         usePwaStore.getState().clearRefreshSnooze();
         usePwaStore.getState().setNeedRefresh(true);
+        // Free-to-reload route? Then nobody should have to tap anything. This is
+        // the main path: a deploy lands, the home grid reloads itself onto the
+        // new build, and only someone mid-game ever sees a prompt.
+        autoUpdateIfSafe();
       },
 
       onOfflineReady() {
@@ -629,29 +855,105 @@ async function registerWorker() {
   }
 }
 
-// Activate the waiting worker and reload.
+// Activate the waiting worker and reload. Returns true when a reload was
+// actually started, so callers (the automatic path especially) can tell
+// "reloading now" apart from "there was nothing to apply".
 //
-// updateSW(true) sends SKIP_WAITING to the waiting worker; the generated worker
-// calls self.skipWaiting() on receipt (verified in the built sw.js), and the
-// library reloads on the resulting `controlling` event — so we never call
-// location.reload() ourselves (see the reload-loop warning in vite.config.js).
+// updateSW(true) sends SKIP_WAITING to the waiting worker, and the generated
+// worker calls self.skipWaiting() on receipt (verified in the built sw.js).
 //
-// The guard matters: this is reachable from both the update toast and the
-// error boundary, and firing it twice in quick succession could race the
-// reload. If there is nothing waiting yet (e.g. no worker registered at all),
-// updateSW(true) is a safe no-op by the library's own design, so no reload
-// happens and the button simply does nothing rather than reloading pointlessly.
+// THE RELOAD USED TO BE LEFT ENTIRELY TO THE LIBRARY, AND THAT IS WHY THE
+// PROMPT FELT DEAD. The virtual module reloads on its `controlling` event only
+// when `event.isUpdate === true`, which workbox-window derives from
+// `navigator.serviceWorker.controller` being present at register() time. A tab
+// that was opened before any worker controlled it (a first visit, or a tab
+// restored after the worker was cleared) therefore sent SKIP_WAITING and
+// nothing else happened: the new worker activated, the page kept running the
+// old build, and the button looked broken. So we no longer rely on it — we
+// listen for the controller change ourselves, with a short timeout as a floor,
+// and reload exactly once.
+//
+// The guard matters: this is reachable from the toast, the automatic path and
+// the error boundary, and firing it twice in quick succession would race the
+// reload.
 let applyingUpdate = false;
+
 export function applyUpdate() {
-  if (!updateSW || applyingUpdate) return;
+  // NOTE: deliberately does NOT require updateSW. The original version returned
+  // early when it was null, which is exactly how the button became dead: a tab
+  // whose registration had not completed yet had a visible "Refresh" that did
+  // nothing at all. Nothing to activate simply means a plain reload is needed.
+  if (applyingUpdate) return false;
   applyingUpdate = true;
-  updateSW(true);
-  // Safety net: updateSW(true) reloads the page, so this never runs — but if
-  // the worker fails to activate and no reload happens, a permanently disabled
-  // button would be worse than a second attempt. Re-arm after a few seconds.
+
+  // Nothing waiting (no worker at all, or it was promoted by another tab)? A
+  // reload is still correct — a plain navigation fetches the current deploy —
+  // and it is what keeps the toast's Refresh button working on every device.
+  const hasSomethingToApply = hasWaitingUpdate();
+
+  let reloaded = false;
+
+  const cleanup = () => {
+    try {
+      navigator.serviceWorker?.removeEventListener(
+        'controllerchange',
+        onControllerChange
+      );
+    } catch {
+      /* non-fatal */
+    }
+  };
+
+  // Declared before the handler that calls it, so neither the linter nor the
+  // temporal dead zone can be an issue.
+  function reloadOnce() {
+    if (reloaded) return;
+    reloaded = true;
+    cleanup();
+    window.location.reload();
+  }
+
+  function onControllerChange() {
+    // A short delay lets the new worker's clientsClaim settle; navigating
+    // instantly can still be served by the outgoing worker on some browsers.
+    setTimeout(reloadOnce, 60);
+  }
+
+  try {
+    navigator.serviceWorker?.addEventListener(
+      'controllerchange',
+      onControllerChange
+    );
+  } catch {
+    /* no service worker support — the timeout below still reloads */
+  }
+
+  if (hasSomethingToApply && updateSW) {
+    updateSW(true);
+    // Normally skipWaiting + clientsClaim reloads us within a few hundred
+    // milliseconds. If nothing arrives (activation failed, or no
+    // controllerchange), reload anyway rather than stranding the app on the
+    // old build behind a button that appears dead.
+    setTimeout(reloadOnce, 1200);
+  } else {
+    setTimeout(reloadOnce, 0);
+  }
+
+  // If the reload was blocked entirely (some managed school browsers suppress
+  // programmatic navigation), re-arm so the toast's button still works on a
+  // second tap. The `reloaded` flag keeps this from causing a second reload.
   setTimeout(() => {
-    applyingUpdate = false;
-  }, 5000);
+    if (!reloaded) {
+      cleanup();
+      applyingUpdate = false;
+      // Also drop the auto-update "already applying" flag: if it stayed set, the
+      // toast would be suppressed for ever and the update would have no visible
+      // affordance left at all.
+      usePwaStore.getState().setAutoApplying(false);
+    }
+  }, 8000);
+
+  return true;
 }
 
 // Trigger the saved install prompt. Returns 'accepted', 'dismissed', or null

@@ -5,10 +5,16 @@
 //   - OfflineBanner  — a slim top strip while navigator.onLine is false. A
 //                      school tablet drops wifi constantly; this explains why a
 //                      spinner is spinning instead of leaving it a mystery.
-//   - UpdateToast    — "a new version is ready". Shown because the worker uses
-//                      registerType 'prompt', so it waits for the user rather
-//                      than swapping the app out from under a child mid-game.
+//   - UpdateToast    — the fallback path of the update model. A waiting update
+//                      is applied automatically on the free-to-reload routes
+//                      (see AUTO_UPDATE_ROUTES in pwa.js), so this only shows
+//                      where reloading costs something: mid-game, on the
+//                      teacher panel, or while someone is typing.
 //   - OfflineReady   — a one-off "ready to play offline" confirmation.
+//
+// UpdateRouteTracker is not an affordance — it feeds the current route to the
+// update machinery, which is what turns "the update only applies if I refresh"
+// into "the update applies as soon as I am back on the home grid".
 //
 // InstallButton is the one install affordance. It is exported separately and
 // rendered by main.jsx. It self-hides unless the browser can install natively
@@ -29,6 +35,7 @@ import {
   applyUpdate,
   promptInstall,
   installGuideFor,
+  noteRoute,
 } from '@/pwa/pwa';
 
 // How long the "ready offline" confirmation lingers before hiding itself.
@@ -95,19 +102,31 @@ function BottomToast({ children }) {
 export function UpdateToast() {
   // An update is waiting. It stays waiting until the page reloads onto the new
   // build, so `needRefresh` is true for the rest of the session — the toast's
-  // visibility is additionally gated on the user not having pressed "Later".
+  // visibility is additionally gated on the user not having pressed "Later",
+  // and on this tab not already reloading itself to apply it (autoApplying),
+  // which would otherwise flash the toast for a fraction of a second on the
+  // home grid just before the reload.
   const needRefresh = usePwaStore((s) => s.needRefresh);
   const refreshSnoozed = usePwaStore((s) => s.refreshSnoozed);
+  const autoApplying = usePwaStore((s) => s.autoApplying);
   const snoozeRefresh = usePwaStore((s) => s.snoozeRefresh);
-  if (!shouldShowUpdatePrompt({ needRefresh, refreshSnoozed })) return null;
+  if (
+    !shouldShowUpdatePrompt({ needRefresh, refreshSnoozed, autoApplying })
+  ) {
+    return null;
+  }
 
   return (
     <BottomToast>
       <span aria-hidden="true" className="text-xl">
         ✨
       </span>
+      {/* Wording covers both situations this toast can appear in: mid-game (it
+          really will apply when they go Home) and on the home grid blocked by an
+          open dialog or a field being typed in (it applies as soon as they are
+          done). Refresh is offered here so nobody has to wait for either. */}
       <p className="flex-1 text-sm font-bold">
-        An update is ready. Safe to finish your round first.
+        A new version is ready. Refresh now, or it&rsquo;ll update on its own.
       </p>
       <button
         type="button"
@@ -168,11 +187,27 @@ export function OfflineReadyToast() {
   );
 }
 
-// Rendered once at the app root. All three read the shared pwa store, so
+// Feeds the current route to the update machinery on every navigation, so a
+// deploy that landed while a child was mid-game is applied the moment they tap
+// Home — without them having to refresh, and without the reload ever happening
+// while they are still playing. Renders nothing.
+//
+// Mounted at the app root (inside BrowserRouter), so it sees every route change
+// including redirects.
+function UpdateRouteTracker() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    noteRoute(pathname);
+  }, [pathname]);
+  return null;
+}
+
+// Rendered once at the app root. All of these read the shared pwa store, so
 // nothing here needs props.
 export default function PwaBadges() {
   return (
     <>
+      <UpdateRouteTracker />
       <OfflineBanner />
       <UpdateToast />
       <OfflineReadyToast />

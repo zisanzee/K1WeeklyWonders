@@ -32,7 +32,9 @@ import { VitePWA } from "vite-plugin-pwa";
 //     (CacheFirst) so the SECOND play is instant but nobody downloads them up
 //     front. A classroom that never opens a game never downloads a game.
 //   - registerType 'prompt' (never auto skipWaiting) so a new worker cannot
-//     seize control mid-lesson.
+//     seize control mid-lesson. src/pwa.js decides when to accept it: silently
+//     on the home grid, as a toast anywhere that reloading would cost someone
+//     a round, a form, or typed answers.
 //   - NO API is ever cached. Auth hydrate and maintenance polling are live
 //     reads; a cached auth/maintenance response would sign a student into a
 //     stale class or hide a live maintenance lockout.
@@ -47,9 +49,10 @@ import { VitePWA } from "vite-plugin-pwa";
 // the transition safe for devices that still carry the retired worker: on first
 // activation the new worker deletes every stale workbox cache it finds.
 //
-// DO NOT call `location.reload()` from a worker lifecycle event. A reload
-// reconstructs the page, so any "already reloaded" guard resets and the page
-// can reload forever. Update handling lives in src/pwa.js instead.
+// The generated worker must NOT reload the page itself. A reload triggered from
+// inside a worker lifecycle event reconstructs the page, so any "already
+// reloaded" guard resets and the page can reload forever. src/pwa.js does the
+// reload, from the page, behind a cooldown guard (AUTO_UPDATE_KEY).
 // ---------------------------------------------------------------------------
 export default defineConfig({
   // `@` → src, so no import has to count `../` levels, and moving a file
@@ -68,8 +71,11 @@ export default defineConfig({
     tailwindcss(),
 
     VitePWA({
-      // 'prompt': a new worker waits until the user accepts an in-app update
-      // (see src/pwa.js). It never auto-activates mid-session.
+      // 'prompt': a new worker installs and then WAITS. It never auto-activates
+      // mid-session, so a deploy can never reload a child out of a round. The
+      // decision to apply it is made in src/pwa.js, which accepts it silently
+      // on the home grid (AUTO_UPDATE_ROUTES) and offers a toast everywhere
+      // else — see the UPDATE MODEL note at the top of that file.
       registerType: "prompt",
 
       // The hand-maintained public/site.webmanifest is the ONLY manifest.

@@ -1,0 +1,99 @@
+# netlify.toml
+#
+# ---------------------------------------------------------------------------
+# WHY THIS FILE EXISTS AT ALL (it did not before — everything was UI-only)
+# ---------------------------------------------------------------------------
+# Every deploy was failing in a post-build plugin, not in our build:
+#
+#   Plugin "netlify-plugin-inline-critical-css" failed
+#   HierarchyRequestError: Invalid insertion of STYLE node in #document node.
+#
+# That plugin's ONLY published version (2.0.0) fails on EVERY document,
+# including a minimal `<!doctype html><html><head></head><body></body></html>`.
+# Nothing in this repo can influence it.
+#
+# THE BUG, PRECISELY
+# ------------------
+# It depends on `inline-critical@8.0.0`, which builds its insertion anchor like
+# this (node_modules/inline-critical/index.js):
+#
+#   const targetSelectors = [
+#     o.selector,                                  // ← undefined: never set
+#     ':not(noscript) > link[rel="stylesheet"]',
+#     ':not(noscript) > link[rel="preload"][as="style"]',
+#     'head script',
+#   ];
+#   const target = document.querySelector(targetSelectors);
+#
+# `Dom.querySelector` then does `.filter(s => s).join(',')` on that NESTED
+# array. `filter` does not flatten, and the plugin never forwards a `selector`,
+# so the array stringifies to a selector with a LEADING COMMA:
+#
+#   ",:not(noscript) > link[rel=...],head script"
+#
+# A real browser throws SyntaxError on that. jsdom@16.7.0 instead silently
+# accepts it as "matches the document element", so the anchor resolves to
+# <html>, whose parent is #document — and the very next call,
+# `referenceNode.before(<style>)`, is exactly the invalid insertion jsdom then
+# reports. Hence the error above, on every build, forever.
+#
+# The single input that avoids it is `selector`, which the plugin does not
+# support. So it cannot be repaired from configuration.
+#
+# ---------------------------------------------------------------------------
+# THE FIX
+# ---------------------------------------------------------------------------
+# Netlify's documented precedence: a plugin's INPUTS come from this file even
+# when the plugin was installed through the UI, and this file wins. So the
+# smallest safe fix — no dashboard clicking required — is to configure the
+# broken plugin here so it processes nothing:
+#
+#   fileFilter = ["!*.html"]   →  its onPostBuild loop iterates zero files, so
+#                                 the broken library call is never reached.
+#
+# This restores the deploy. The site then behaves exactly as it did before the
+# plugin was ever enabled: the stylesheet is served from /assets with a
+# one-year `immutable` cache header (see public/_headers) and downloaded in
+# parallel with the JS bundle.
+#
+# ---------------------------------------------------------------------------
+# ON THE LOST OPTIMISATION (deliberately accepted)
+# ---------------------------------------------------------------------------
+# Inlining critical CSS was worth little here and was not worth re-implementing:
+#
+#   - index.html already carries an inline <style> for the branded boot loader,
+#     so the first paint (the loading screen) needs no stylesheet at all;
+#   - the full app stylesheet is ~176 KB raw / 24 KB gzip and is
+#     content-hashed and cached for a year, so it is a free cache hit on every
+#     visit after the first;
+#   - inlining it into index.html would move those bytes into a document that
+#     must revalidate on every navigation, making repeat visits SLOWER.
+#
+# If per-viewport critical CSS is ever genuinely required, the only correct way
+# is a headless-browser pass (the `critical` package). That must run on the
+# deploy host only, installed with `npm install --no-save critical` inside the
+# build command — do NOT add it to package.json. It brings puppeteer, svgo and
+# extract-zip, which add 15 high-severity advisories and would break this repo's
+# `npm audit --audit-level=high` gate (verified: it passes today, and fails with
+# those packages installed).
+#
+# ---------------------------------------------------------------------------
+# WHEN UPSTREAM IS FIXED, OR WHEN YOU DISABLE THE PLUGIN IN THE UI
+# ---------------------------------------------------------------------------
+# Delete the [[plugins]] block below. Nothing else here depends on it. The
+# correct upstream patch is one of:
+#   - `targetSelectors.flat().filter(Boolean).join(',')`, or
+#   - forwarding a default `selector` in the plugin's critical.generate() call.
+# ---------------------------------------------------------------------------
+
+[[plugins]]
+package = "netlify-plugin-inline-critical-css"
+
+[plugins.inputs]
+# The get-out-of-jail switch: match no files, so onPostBuild has nothing to loop
+# over and the broken library call is never reached. See the header.
+fileFilter = ["!*.html"]
+
+# Kept explicit rather than relying on the default, so "match nothing, do
+# nothing" is obvious at a glance.
+directoryFilter = ["!node_modules"]

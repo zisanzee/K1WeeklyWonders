@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   shouldOfferInstall,
   isInstallRoute,
+  isAutoUpdateRoute,
+  normalisePath,
+  shouldAutoApplyUpdate,
   classifyLowPower,
   shouldShowUpdatePrompt,
   manualInstallInstructions,
@@ -184,11 +187,95 @@ describe('install guides', () => {
   });
 });
 
+describe('shouldAutoApplyUpdate', () => {
+  it('applies on the free-to-reload route when a worker is waiting', () => {
+    expect(shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/' })).toBe(true);
+    // A trailing slash or a query must not defeat the match.
+    expect(shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/?utm=x' })).toBe(
+      true
+    );
+    expect(shouldAutoApplyUpdate({ hasWaiting: true, pathname: '' })).toBe(true);
+  });
+
+  it('never reloads a child mid-game, mid-form or on the panel', () => {
+    // This is the guarantee the whole 'prompt' registration type exists for.
+    expect(
+      shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/47182' })
+    ).toBe(false);
+    expect(
+      shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/p/ABC123' })
+    ).toBe(false);
+    expect(
+      shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/game-access' })
+    ).toBe(false);
+    // Onboarding is a multi-step form with typed answers — not free to reload.
+    expect(
+      shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/teacher-onboarding' })
+    ).toBe(false);
+  });
+
+  it('does nothing when no update is waiting', () => {
+    expect(shouldAutoApplyUpdate({ hasWaiting: false, pathname: '/' })).toBe(
+      false
+    );
+    expect(shouldAutoApplyUpdate({ pathname: '/' })).toBe(false);
+  });
+
+  it('holds off during the reload-loop cooldown', () => {
+    // One auto-reload per window: a deploy racing a deploy must not put the
+    // tab into an endless reload.
+    expect(
+      shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/', cooling: true })
+    ).toBe(false);
+  });
+
+  it('treats a trailing slash / query the same as a plain path', () => {
+    expect(shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/' })).toBe(true);
+    expect(shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/47182?x=1' })).toBe(
+      false
+    );
+    expect(
+      shouldAutoApplyUpdate({ hasWaiting: true, pathname: '/47182#round-3' })
+    ).toBe(false);
+  });
+});
+
+describe('normalisePath / isAutoUpdateRoute', () => {
+  it('normalises empty, trailing slash and query/hash', () => {
+    expect(normalisePath()).toBe('/');
+    expect(normalisePath('')).toBe('/');
+    expect(normalisePath('/x/')).toBe('/x');
+    expect(normalisePath('/x?a=1')).toBe('/x');
+    expect(normalisePath('/x#y')).toBe('/x');
+    expect(normalisePath('/')).toBe('/');
+  });
+
+  it('only the home grid is free to reload', () => {
+    expect(isAutoUpdateRoute('/')).toBe(true);
+    expect(isAutoUpdateRoute('')).toBe(true);
+    expect(isAutoUpdateRoute('/teacher-onboarding')).toBe(false);
+    expect(isAutoUpdateRoute('/47182')).toBe(false);
+    expect(isAutoUpdateRoute('/game-access')).toBe(false);
+  });
+});
+
 describe('shouldShowUpdatePrompt', () => {
   it('shows while an update is waiting and not snoozed', () => {
     expect(
       shouldShowUpdatePrompt({ needRefresh: true, refreshSnoozed: false })
     ).toBe(true);
+  });
+
+  it('stays hidden while this tab is already reloading to apply it', () => {
+    // Otherwise the toast flashes up on the home grid for the fraction of a
+    // second before the automatic reload.
+    expect(
+      shouldShowUpdatePrompt({
+        needRefresh: true,
+        refreshSnoozed: false,
+        autoApplying: true,
+      })
+    ).toBe(false);
   });
 
   it('hides while snoozed, but the update is still remembered', () => {
