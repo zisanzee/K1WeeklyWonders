@@ -22,6 +22,7 @@ import WeeklyGoals from "@/pages/WeeklyGoals";
 import { LOGO_URL } from "@/ui/brand";
 import PublicLanding from "@/pages/PublicLanding";
 import FeedbackButton from "@/ui/FeedbackButton";
+import { GRANTED_TEACHER_NAME } from "@/pages/4yearsoflove/config";
 import {
   useInstallOffer,
   useLowPower,
@@ -1445,71 +1446,143 @@ function SectionHeader({ icon, eyebrow, title, accent, icon2 }) {
 // ===========================================================================
 
 // ---------------------------------------------------------------------------
-// LoveCard — a private, romantic doorway shown on the home page ONLY to Siti.
-// It leads to the unlisted /4yearsoflove keepsake (see that folder). It is the
-// only place that links there, and it only appears once she is signed in, so
-// the URL is never advertised to anyone else.
+// LoveButton — a private, romantic doorway shown on the home page ONLY to Siti.
+//
+// A small round heart button sitting beside "Send feedback". It leads to the
+// unlisted /4yearsoflove keepsake (see that folder), which is the only place
+// that URL is reachable from — and only once she is signed in.
+//
+// THREE PRESSES TO OPEN, on purpose: a single tap on a stray heart would be too
+// easy to hit by accident in front of a class, and the extra presses make it a
+// deliberate little ritual. Each press animates (heart pulses, sparks fly out,
+// the ring fills one notch); the third press navigates.
+//
+// The counter lives in local state, not storage: it is a gesture, not data that
+// must survive a reload, and resetting it keeps the surprise a surprise.
 // ---------------------------------------------------------------------------
-function LoveCard({ reduceMotion }) {
-  const heartColor = "#db2777";
+const LOVE_PRESSES_TO_OPEN = 3;
+
+function LoveButton({ reduceMotion }) {
+  const navigate = useNavigate();
+  const [presses, setPresses] = useState(0);
+  const [leaving, setLeaving] = useState(false);
+
+  const handlePress = () => {
+    if (leaving) return;
+    const next = presses + 1;
+
+    if (next >= LOVE_PRESSES_TO_OPEN) {
+      setPresses(next);
+      // Let the final burst play before routing, so the tap feels answered
+      // rather than instant. Reduced-motion users go straight through.
+      setLeaving(true);
+      if (reduceMotion) {
+        navigate("/4yearsoflove");
+        return;
+      }
+      window.setTimeout(() => navigate("/4yearsoflove"), 420);
+      return;
+    }
+    setPresses(next);
+  };
+
+  // How "full" the ring around the button looks: one notch per press, so the
+  // gesture visibly counts up toward the reveal.
+  const progress = Math.min(presses / LOVE_PRESSES_TO_OPEN, 1);
+  const remaining = LOVE_PRESSES_TO_OPEN - presses;
+
   return (
-    <MotionLink
-      to="/4yearsoflove"
-      aria-label="Open your anniversary surprise"
-      whileHover={reduceMotion ? undefined : { y: -4, scale: 1.015 }}
-      whileTap={{ scale: 0.98 }}
-      className="group relative mx-auto flex w-full max-w-xl items-center gap-4 overflow-hidden rounded-[1.75rem] sm:rounded-[2.25rem] border-[3px] sm:border-4 border-white/70 px-5 py-5 text-left shadow-2xl sm:gap-6 sm:px-8 sm:py-7"
+    <motion.button
+      type="button"
+      onClick={handlePress}
+      aria-label={
+        presses === 0
+          ? "A private surprise"
+          : `A private surprise — ${remaining} more ${remaining === 1 ? "press" : "presses"}`
+      }
+      // Big enough for a confident thumb (52px on phones), and a generous tap
+      // target matters here because the gesture is the point.
+      whileHover={reduceMotion ? undefined : { scale: 1.08, rotate: -4 }}
+      whileTap={reduceMotion ? undefined : { scale: 0.86 }}
+      animate={leaving && !reduceMotion ? { scale: [1, 1.25, 0.9], rotate: [0, 8, -8] } : undefined}
+      transition={{ type: "spring", stiffness: 340, damping: 18 }}
+      className="relative flex h-13 w-13 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-full border-[3px] border-white/80 shadow-lg outline-none focus-visible:ring-4 focus-visible:ring-pink-300/70"
       style={{
         fontFamily: FONT,
-        background:
-          "linear-gradient(135deg, #fbcfe8 0%, #f9a8d4 28%, #f472b6 58%, #e879f9 100%)",
-        boxShadow: "0 26px 64px -20px rgba(236,72,153,0.8)",
+        background: "linear-gradient(135deg, #fbcfe8 0%, #f472b6 55%, #e879f9 100%)",
+        color: "#831843",
+        boxShadow: "0 14px 34px -10px rgba(236,72,153,0.75)",
+        // 52px on the smallest screens — a comfortable target beside the
+        // (text) feedback button without competing with it.
+        height: "clamp(3rem, 12vw, 3.5rem)",
+        width: "clamp(3rem, 12vw, 3.5rem)",
       }}
     >
-      {/* Decoration only: a soft top-light and an oversized heart bleeding off
-          the corner, so the card feels like a sealed love note. */}
+      {/* Progress ring: a conic sweep that fills one third per press. Purely
+          decorative, so it is hidden from assistive tech — the aria-label
+          carries the count instead. */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/40 via-white/5 to-black/5"
+        className="pointer-events-none absolute inset-[-3px] rounded-full transition-opacity duration-300"
+        style={{
+          background: `conic-gradient(#be185d ${progress * 360}deg, transparent ${progress * 360}deg)`,
+          opacity: presses > 0 ? 1 : 0,
+          WebkitMask:
+            "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px))",
+          mask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px))",
+        }}
       />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute -right-7 -top-7 text-8xl opacity-20 text-white"
-      >
-        <Icon name="heart" size="1em" />
-      </span>
 
+      {/* The heart itself. It beats gently, then jumps on each press because
+          `key` changes with the count, remounting the animation. */}
       <motion.span
+        key={presses}
         aria-hidden="true"
-        className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-3xl shadow-lg ring-2 ring-white/80 sm:h-16 sm:w-16"
-        style={{ background: "linear-gradient(135deg,#fff1f5 0%,#ffd6e6 100%)", color: heartColor }}
-        animate={reduceMotion ? undefined : { scale: [1, 1.12, 1] }}
-        transition={{ duration: 1.7, repeat: Infinity, ease: "easeInOut" }}
+        className="relative flex items-center justify-center text-xl sm:text-2xl"
+        initial={reduceMotion || presses === 0 ? false : { scale: 1 }}
+        animate={
+          reduceMotion
+            ? undefined
+            : presses === 0
+              ? { scale: [1, 1.12, 1] }
+              : { scale: [1, 1.45, 1] }
+        }
+        transition={
+          presses === 0
+            ? { duration: 1.9, repeat: Infinity, ease: "easeInOut" }
+            : { duration: 0.42, ease: "easeOut" }
+        }
+        style={{ color: "#831843" }}
       >
         <Icon name="heart" size="1em" />
       </motion.span>
 
-      <div className="relative min-w-0 flex-1">
-        <p
-          className="text-[10px] sm:text-xs font-black uppercase tracking-[0.22em]"
-          style={{ color: "#9d174d", opacity: 0.85 }}
+      {/* Little sparks on each press — one per press, fanning upward. Skipped
+          entirely for reduced-motion users rather than just shortened. */}
+      {!reduceMotion && presses > 0 && !leaving && (
+        <motion.span
+          key={`spark-${presses}`}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          initial={{ opacity: 0.9 }}
+          animate={{ opacity: 0 }}
+          transition={{ duration: 0.55, ease: "easeOut" }}
         >
-          A private surprise
-        </p>
-        <p className="mt-1 text-lg sm:text-2xl font-black leading-tight" style={{ color: "#831843" }}>
-          Four years of us 💗
-        </p>
-        
-      </div>
-
-      <span
-        aria-hidden="true"
-        className="relative shrink-0 text-2xl sm:text-3xl transition-transform group-hover:translate-x-1"
-        style={{ color: "#831843" }}
-      >
-        <Icon name="arrowRight" size="1em" />
-      </span>
-    </MotionLink>
+          {[-1, 0, 1].map((dir) => (
+            <motion.span
+              key={dir}
+              className="absolute left-1/2 top-1/2 text-[10px]"
+              initial={{ x: "-50%", y: "-50%", scale: 0.6 }}
+              animate={{ x: `calc(-50% + ${dir * 22}px)`, y: "-140%", scale: 1 }}
+              transition={{ duration: 0.55, ease: "easeOut" }}
+              style={{ color: "#f9a8d4" }}
+            >
+              <Icon name="sparkle" size="1em" />
+            </motion.span>
+          ))}
+        </motion.span>
+      )}
+    </motion.button>
   );
 }
 
@@ -2051,12 +2124,21 @@ function BetaHomeContent() {
   const roleLabel = isTeacher ? (isAdmin ? "Admin" : "Teacher") : null;
   const roleIcon = isAdmin ? "shield" : "key";
 
-  // The private love card is for one teacher only. Same normalisation as the
-  // /4yearsoflove gate itself (trim, collapse spaces, lowercase) so the two can
-  // never disagree about who "Siti Soleha" is.
+  // The private heart button is for the ONE teacher the /4yearsoflove page is
+  // for. The name comes from that page's config, not a copy, so the button and
+  // the page can never disagree about who is allowed — and the same
+  // normalisation (trim, collapse spaces, lowercase) is applied here.
+  //
+  // `isAdmin` is included because the page's own gate grants it
+  // (isTeacher || isAdmin); without this, an admin would be shown the button
+  // only for the page to reject them.
   const isSiti =
-    isTeacher &&
-    (playerName || "").toString().trim().replace(/\s+/g, " ").toLowerCase() === "siti soleha";
+    (isTeacher || isAdmin) &&
+    (playerName || "")
+      .toString()
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase() === GRANTED_TEACHER_NAME.toLowerCase();
 
   return (
     <div
@@ -2272,20 +2354,6 @@ function BetaHomeContent() {
       )}
 
       {/* ================================================================
-          LOVE CARD — Siti only. The doorway to the unlisted keepsake.
-          ================================================================ */}
-      {isSiti && (
-        <motion.div
-          initial={reduceMotion ? false : { opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ type: "spring", stiffness: 220, damping: 22 }}
-          className="relative z-10 px-3 pt-6 sm:px-6 sm:pt-8"
-        >
-          <LoveCard reduceMotion={reduceMotion} />
-        </motion.div>
-      )}
-
-      {/* ================================================================
           LOADING / ERROR STATE
           ================================================================ */}
       {!accessReady && (
@@ -2457,10 +2525,25 @@ function BetaHomeContent() {
       {/* ================================================================
           FEEDBACK — sits directly under the games (and under the empty
           state, so there is always a way to reach us)
+
+          The private heart button sits BESIDE it, and only for Siti: everyone
+          else sees the row exactly as before, with just the feedback button
+          centred. `justify-center` with a gap keeps the feedback button visually
+          centred when the heart is absent, and shifts it slightly left when the
+          heart appears — deliberately, so the row still reads as one group.
           ================================================================ */}
       {accessReady && (
-        <div className="relative z-10 flex justify-center px-3 pb-10 sm:px-6 sm:pb-12">
+        <div className="relative z-10 flex items-center justify-center gap-3 px-3 pb-10 sm:gap-4 sm:px-6 sm:pb-12">
           <FeedbackButton />
+          {isSiti && (
+            <motion.div
+              initial={reduceMotion ? false : { opacity: 0, scale: 0.6 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ type: "spring", stiffness: 260, damping: 20 }}
+            >
+              <LoveButton reduceMotion={reduceMotion} />
+            </motion.div>
+          )}
         </div>
       )}
 
