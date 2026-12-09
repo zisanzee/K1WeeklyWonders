@@ -31,25 +31,21 @@ import {
   useInstallOffer,
   useInstallTarget,
   isInstallRoute,
-  shouldShowUpdatePrompt,
-  applyUpdate,
   promptInstall,
   installGuideFor,
   noteRoute,
 } from '@/pwa/pwa';
 
-// How long the "ready offline" confirmation lingers before hiding itself.
-const OFFLINE_READY_MS = 6000;
-
 // One keyframe set, declared once and injected only while a PWA element is on
 // screen. Uses a shared class prefix so it cannot collide with game styles.
+//
+// Only the drop-in is still used (the offline banner). The rise-in was for the
+// update/offline toasts, which no longer exist.
 const PWA_KEYFRAMES = `
 @keyframes ezw-pwa-drop { from { transform: translateY(-40px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-@keyframes ezw-pwa-rise { from { transform: translateY(60px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 .ezw-pwa-drop { animation: ezw-pwa-drop 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
-.ezw-pwa-rise { animation: ezw-pwa-rise 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
 @media (prefers-reduced-motion: reduce) {
-  .ezw-pwa-drop, .ezw-pwa-rise { animation: none; }
+  .ezw-pwa-drop { animation: none; }
 }
 `;
 
@@ -83,109 +79,20 @@ export function OfflineBanner() {
   );
 }
 
-// A shared bottom-centre toast shell so the two messages cannot drift apart.
-function BottomToast({ children }) {
-  return (
-    <>
-      <PwaStyle />
-      <div
-        className="ezw-pwa-rise fixed inset-x-3 bottom-3 z-[130] mx-auto flex max-w-md items-center gap-3 rounded-2xl bg-slate-900/95 px-4 py-3 text-white shadow-2xl ring-1 ring-white/15 backdrop-blur sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2"
-        role="status"
-        aria-live="polite"
-      >
-        {children}
-      </div>
-    </>
-  );
-}
-
-export function UpdateToast() {
-  // An update is waiting. It stays waiting until the page reloads onto the new
-  // build, so `needRefresh` is true for the rest of the session — the toast's
-  // visibility is additionally gated on the user not having pressed "Later",
-  // and on this tab not already reloading itself to apply it (autoApplying),
-  // which would otherwise flash the toast for a fraction of a second on the
-  // home grid just before the reload.
-  const needRefresh = usePwaStore((s) => s.needRefresh);
-  const refreshSnoozed = usePwaStore((s) => s.refreshSnoozed);
-  const autoApplying = usePwaStore((s) => s.autoApplying);
-  const snoozeRefresh = usePwaStore((s) => s.snoozeRefresh);
-  if (
-    !shouldShowUpdatePrompt({ needRefresh, refreshSnoozed, autoApplying })
-  ) {
-    return null;
-  }
-
-  return (
-    <BottomToast>
-      <span aria-hidden="true" className="text-xl">
-        ✨
-      </span>
-      {/* Wording covers both situations this toast can appear in: mid-game (it
-          really will apply when they go Home) and on the home grid blocked by an
-          open dialog or a field being typed in (it applies as soon as they are
-          done). Refresh is offered here so nobody has to wait for either. */}
-      <p className="flex-1 text-sm font-bold">
-        A new version is ready. Refresh now, or it&rsquo;ll update on its own.
-      </p>
-      <button
-        type="button"
-        onClick={() => applyUpdate()}
-        className="shrink-0 rounded-xl bg-white px-4 py-2 text-xs font-black text-violet-700 transition hover:-translate-y-0.5 active:translate-y-0"
-      >
-        Refresh
-      </button>
-      {/* "Later" snoozes rather than dismisses. It must NOT clear needRefresh:
-          the worker is still waiting, and a later update() check returns a
-          byte-identical script so onNeedRefresh would never fire again —
-          clearing it would strand the update until the tab was closed. Snoozing
-          hides the toast now and brings it back on its own (or on returning to
-          the tab). */}
-      <button
-        type="button"
-        onClick={() => snoozeRefresh()}
-        aria-label="Show the update prompt again later"
-        className="shrink-0 rounded-xl bg-white/10 px-3 py-2 text-xs font-black text-white/80 transition hover:bg-white/20"
-      >
-        Later
-      </button>
-    </BottomToast>
-  );
-}
-
-export function OfflineReadyToast() {
-  const offlineReady = usePwaStore((s) => s.offlineReady);
-  const dismiss = usePwaStore((s) => s.dismissOfflineReady);
-
-  // Auto-hide; a confirmation this small should not need dismissing. The
-  // timeout is the cleanup's responsibility so an unmount cannot fire it.
-  useEffect(() => {
-    if (!offlineReady) return undefined;
-    const id = setTimeout(dismiss, OFFLINE_READY_MS);
-    return () => clearTimeout(id);
-  }, [offlineReady, dismiss]);
-
-  if (!offlineReady) return null;
-
-  return (
-    <BottomToast>
-      <span aria-hidden="true" className="text-xl">
-        ✅
-      </span>
-      <p className="flex-1 text-sm font-bold">
-        Ready — EZ Wonders can now open without internet.
-      </p>
-      <button
-        type="button"
-        onClick={dismiss}
-        aria-label="Dismiss"
-        className="shrink-0 rounded-xl bg-white/10 px-3 py-2 text-xs font-black text-white/80 transition hover:bg-white/20"
-      >
-        OK
-      </button>
-    </BottomToast>
-  );
-}
+// NOTE (deliberate removals):
+//
+// There is no "a new version is ready / Refresh / Later" prompt any more, and no
+// "ready to play offline" toast. Both were removed on request:
+//
+//   - the update prompt asked the user to confirm something that should just
+//     happen. The apply path in pwa.js is now unconditional on every
+//     free-to-reload surface, so a prompt would only ever duplicate it;
+//   - the offline-ready confirmation fired on every first visit, after EVERY
+//     install/update, and told the user nothing actionable.
+//
+// What remains is only what reports a genuine problem the user can act on: the
+// offline banner below. Reloading for an update is silent — the page simply
+// comes back on the new build.
 
 // Feeds the current route to the update machinery on every navigation, so a
 // deploy that landed while a child was mid-game is applied the moment they tap
@@ -209,8 +116,6 @@ export default function PwaBadges() {
     <>
       <UpdateRouteTracker />
       <OfflineBanner />
-      <UpdateToast />
-      <OfflineReadyToast />
     </>
   );
 }

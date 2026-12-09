@@ -10,7 +10,6 @@ import {
   normalisePath,
   shouldAutoApplyUpdate,
   classifyLowPower,
-  shouldShowUpdatePrompt,
   manualInstallInstructions,
   isIosPlatform,
   isSamsungInternet,
@@ -829,49 +828,6 @@ describe('normalisePath / isAutoUpdateRoute', () => {
   });
 });
 
-describe('shouldShowUpdatePrompt', () => {
-  it('shows while an update is waiting and not snoozed', () => {
-    expect(
-      shouldShowUpdatePrompt({ needRefresh: true, refreshSnoozed: false })
-    ).toBe(true);
-  });
-
-  it('stays hidden while this tab is already reloading to apply it', () => {
-    // Otherwise the toast flashes up on the home grid for the fraction of a
-    // second before the automatic reload.
-    expect(
-      shouldShowUpdatePrompt({
-        needRefresh: true,
-        refreshSnoozed: false,
-        autoApplying: true,
-      })
-    ).toBe(false);
-  });
-
-  it('hides while snoozed, but the update is still remembered', () => {
-    // The regression this guards: "Later" must hide the toast WITHOUT clearing
-    // needRefresh. If it cleared needRefresh, a later update() check would find
-    // a byte-identical worker, onNeedRefresh would never fire again, and the
-    // update would be stranded until the tab was closed.
-    expect(
-      shouldShowUpdatePrompt({ needRefresh: true, refreshSnoozed: true })
-    ).toBe(false);
-    // The fact survives — only the presentation is suppressed.
-    expect(
-      shouldShowUpdatePrompt({ needRefresh: true, refreshSnoozed: false })
-    ).toBe(true);
-  });
-
-  it('hides when nothing is waiting', () => {
-    expect(
-      shouldShowUpdatePrompt({ needRefresh: false, refreshSnoozed: false })
-    ).toBe(false);
-  });
-
-  it('is false when the flags are missing', () => {
-    expect(shouldShowUpdatePrompt({})).toBe(false);
-  });
-});
 
 describe('classifyLowPower', () => {
   it('keeps full decoration on a capable device', () => {

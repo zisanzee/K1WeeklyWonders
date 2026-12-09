@@ -522,12 +522,6 @@ function detectLowPower() {
   }
 }
 
-// How long "Later" hides the update prompt before it offers itself again. Long
-// enough to mean "not right now", short enough that the update is not stranded
-// for the rest of the session. Returning to the tab clears it sooner.
-const REFRESH_SNOOZE_MS = 30 * 60 * 1000; // 30 minutes
-let snoozeTimer = null;
-
 const initialOnline =
   typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 
@@ -557,19 +551,15 @@ export const usePwaStore = create((set) => ({
   // --- device capability ---
   lowPower: false,
 
-  // --- update / offline readiness ---
-  // needRefresh is TRUE for as long as a new worker is installed and waiting —
-  // it is a statement of fact, not of whether the toast is on screen. The
-  // toast's visibility is needRefresh AND NOT refreshSnoozed AND NOT
-  // autoApplying.
+  // --- update state ---
+  // needRefresh is TRUE while a new worker is installed/waiting or the server
+  // reports a different build. It is a FACT used by hasWaitingUpdate(); nothing
+  // displays it any more. There is no confirm-and-refresh UI: the apply path
+  // reloads silently on any free-to-reload surface.
   needRefresh: false,
-  // The user pressed "Later": hide the toast, but do NOT forget the update.
-  refreshSnoozed: false,
-  // True only once this tab has started reloading itself to apply an update.
-  // It hides the toast at that instant, so nobody on the home grid sees a
-  // "Refresh?" button flash up for half a second before the reload.
+  // True from the instant this tab starts reloading itself, so any incidental
+  // render between "decided" and "reloaded" cannot act on the stale state.
   autoApplying: false,
-  offlineReady: false,
 
   setOnline: (online) => set({ online }),
   setLowPower: (lowPower) => set({ lowPower }),
@@ -609,20 +599,9 @@ export const usePwaStore = create((set) => ({
     })),
   setNeedRefresh: (needRefresh) => set({ needRefresh }),
   setAutoApplying: (autoApplying) => set({ autoApplying }),
-  // Snooze the toast WITHOUT forgetting that an update is waiting. It comes
-  // back on its own if the user stays on the page (see REFRESH_SNOOZE_MS) and
-  // sooner if they leave and return to the tab.
-  snoozeRefresh: () => {
-    set({ refreshSnoozed: true });
-    if (snoozeTimer) clearTimeout(snoozeTimer);
-    snoozeTimer = setTimeout(() => {
-      snoozeTimer = null;
-      usePwaStore.getState().clearRefreshSnooze();
-    }, REFRESH_SNOOZE_MS);
-  },
-  clearRefreshSnooze: () => set({ refreshSnoozed: false }),
-  setOfflineReady: (offlineReady) => set({ offlineReady }),
-  dismissOfflineReady: () => set({ offlineReady: false }),
+  // Kept as no-ops so the purge/route plumbing cannot break if it still calls
+  // them. There is no longer a snooze: updates are never deferred by the user.
+  clearRefreshSnooze: () => {},
 }));
 
 // ---------------------------------------------------------------------------
@@ -713,18 +692,6 @@ export function useLowPower() {
   return usePwaStore((s) => s.lowPower);
 }
 
-// The pure rule for whether the update prompt is on screen: an update must be
-// waiting, the user must not have snoozed it, and this tab must not already be
-// reloading to apply it. Kept separate (and tested) so neither the "Later"
-// behaviour (which must never forget the update) nor the automatic path (which
-// must never flash a toast before it reloads) can silently regress.
-export function shouldShowUpdatePrompt({
-  needRefresh,
-  refreshSnoozed,
-  autoApplying,
-}) {
-  return Boolean(needRefresh) && !refreshSnoozed && !autoApplying;
-}
 
 // The single source of truth for whether the install button renders.
 //
@@ -883,12 +850,14 @@ let currentRoute =
 // One auto-reload per cooldown window; after that the toast takes over and the
 // user decides.
 const AUTO_UPDATE_KEY = 'ezw.pwa.auto-update-at';
-// 20s, not 60s. The cooldown exists only to stop a reload LOOP (a deploy racing
-// a deploy). 60s also rate-limited the legitimate second update: a user browsing
-// through two pushes inside a minute would stay on the first build until they
-// happened to navigate again. 20s is comfortably longer than the ~1.2s a reload
-// takes, so a loop is still impossible while consecutive real updates land.
-const AUTO_UPDATE_COOLDOWN_MS = 20 * 1000;
+// REDUCED TO A LOOP-GUARD MINIMUM. This used to be 20s/60s and was the reason a
+// deploy could feel like it "didn't apply": the user sat on the home grid, the
+// update arrived, and the apply was skipped because a previous attempt was still
+// inside the window. Its ONLY remaining job is to stop a reload LOOP (a deploy
+// racing a deploy, or a worker that fails to activate and keeps reporting the
+// same update). 10s is longer than the ~1.2s activation+reload takes, so a loop
+// remains impossible, while a second genuine deploy is no longer suppressed.
+const AUTO_UPDATE_COOLDOWN_MS = 10 * 1000;
 
 function autoUpdateCooling(now = Date.now()) {
   try {
@@ -1468,7 +1437,10 @@ async function registerWorker() {
       },
 
       onOfflineReady() {
-        usePwaStore.getState().setOfflineReady(true);
+        // Deliberately silent. This fires on the first successful precache and
+        // after every update, and there is nothing for the user to do with it.
+        // It previously produced an "EZ Wonders can now open without internet"
+        // toast on every first visit, which is noise.
       },
 
       onRegisterError(error) {
