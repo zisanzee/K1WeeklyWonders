@@ -42,6 +42,13 @@
   "start_url": "/",
   "scope": "/",
   "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "webapp",
+      "url": "https://ezwonders.com/",
+      "id": "/"
+    }
+  ],
   "launch_handler": { "client_mode": "navigate-existing" },
   "shortcuts": [
     {

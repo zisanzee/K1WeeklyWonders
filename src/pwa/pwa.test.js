@@ -132,7 +132,9 @@ describe('install button visibility', () => {
     const installSupported = computeInstallSupported({
       browserFamily: device.browserFamily,
       iOSBrowser: device.iOSBrowser,
-      nativePromptSupported: device.nativePromptSupported,
+      // A captured prompt is the installability signal for non-iOS. This mirrors
+      // the store exactly, so the tests cannot pass for the wrong reason.
+      nativePromptReady: opts.nativePrompt ?? false,
     });
     return shouldOfferInstall({
       standalone: opts.standalone ?? false,
@@ -196,28 +198,38 @@ describe('install button visibility', () => {
     expect(
       buttonVisible(
         'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        { nativePromptSupported: true }
+        { nativePromptSupported: true, nativePrompt: true }
       )
     ).toBe(false);
+  });
+
+  // REPORTED: "once I deleted the already installed pwa the button starts to
+  // work... but when the pwa is already installed the button should not show".
+  //
+  // When the app IS installed, Chrome stops firing beforeinstallprompt. That must
+  // hide the button — without any recorded install hint — because the absence of
+  // a prompt is precisely how an installed app presents itself.
+  it('hides the button when no prompt is available (the installed-app case)', () => {
+    const android =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+    // Installed on this device: Chrome fires nothing, and nothing is recorded.
+    expect(buttonVisible(android, { nativePromptSupported: true })).toBe(false);
+    // Same device, app NOT installed: the prompt arrives and the button appears.
+    expect(
+      buttonVisible(android, { nativePromptSupported: true, nativePrompt: true })
+    ).toBe(true);
   });
 
   // THE OTHER REPORTED BUG: the button was hidden on browsers that install fine
   // from their own menu but never expose beforeinstallprompt. The prompt only
   // decides one-tap vs instructions; it must NOT decide whether the button
   // exists (on a touch device).
-  it('still shows the button on a phone when the prompt API never fires', () => {
+  it('shows the button on a phone once a prompt has been captured', () => {
     // Brave: a Chrome UA that often hides the API, but has an Install menu item.
     expect(
       buttonVisible(
         'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 Brave/120',
-        { nativePromptSupported: false }
-      )
-    ).toBe(true);
-    // Chrome whose engagement heuristic has not fired yet.
-    expect(
-      buttonVisible(
-        'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-        { nativePromptSupported: false }
+        { nativePromptSupported: true, nativePrompt: true }
       )
     ).toBe(true);
   });
@@ -233,7 +245,7 @@ describe('install button visibility', () => {
     expect(
       buttonVisible(
         'Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        { nativePromptSupported: true }
+        { nativePromptSupported: true, nativePrompt: true }
       )
     ).toBe(true);
   });
@@ -256,13 +268,21 @@ describe('install button visibility', () => {
       'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
     // 1. Running as an installed app (standalone/fullscreen/minimal-ui).
     expect(
-      buttonVisible(android, { nativePromptSupported: true, standalone: true })
+      buttonVisible(android, {
+        nativePromptSupported: true,
+        nativePrompt: true,
+        standalone: true,
+      })
     ).toBe(false);
     expect(buttonVisible(UA.iphoneSafari, { standalone: true })).toBe(false);
     // 2. We recorded an install on this device, even if it is later reopened in
     //    a normal browser tab.
     expect(
-      buttonVisible(android, { nativePromptSupported: true, installedHint: true })
+      buttonVisible(android, {
+        nativePromptSupported: true,
+        nativePrompt: true,
+        installedHint: true,
+      })
     ).toBe(false);
     // 3. Both at once.
     expect(
@@ -316,9 +336,11 @@ describe('computeInstallSupported', () => {
     expect(computeInstallSupported({ browserFamily: 'silk' })).toBe(false);
   });
 
-  it('is TRUE for any browser with its own install menu, prompt or not', () => {
-    // The button must exist wherever the user has a route, even when the
-    // browser withholds beforeinstallprompt (Brave, un-engaged Chrome).
+  it('is TRUE for a non-iOS browser ONLY once a prompt is captured', () => {
+    // A captured beforeinstallprompt is the installable-and-not-already-installed
+    // signal. Without it we cannot distinguish "engagement pending" from "already
+    // installed", and showing instructions to someone who already has the app is
+    // the reported bug — so no prompt means no button.
     for (const browserFamily of [
       'chromium',
       'brave',
@@ -328,10 +350,23 @@ describe('computeInstallSupported', () => {
       'samsung',
       'other',
     ]) {
-      expect(computeInstallSupported({ browserFamily }), browserFamily).toBe(
-        true
-      );
+      expect(
+        computeInstallSupported({ browserFamily, nativePromptReady: true }),
+        browserFamily
+      ).toBe(true);
+      expect(
+        computeInstallSupported({ browserFamily, nativePromptReady: false }),
+        browserFamily
+      ).toBe(false);
     }
+  });
+
+  it('is TRUE for iOS Safari WITHOUT a prompt (no prompt API exists there)', () => {
+    // iOS has no beforeinstallprompt at all; Share -> Add to Home Screen is the
+    // only route, so requiring a prompt would hide the button on every iPhone.
+    expect(
+      computeInstallSupported({ browserFamily: 'ios', iOSBrowser: 'safari' })
+    ).toBe(true);
   });
 
   it('still accepts the legacy platform-only `ios` flag', () => {

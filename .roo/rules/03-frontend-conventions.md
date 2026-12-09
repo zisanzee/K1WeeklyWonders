@@ -23,6 +23,11 @@
 - Public routes: add to `INDEXABLE_ROUTES` in `src/seo/seo.jsx` AND `public/sitemap.xml`, or they are `noindex`.
 - Content-heavy pages keep copy/imagery in a content file. NEVER rename `teacherOnboardingContent.js` to `teacherOnboarding.js` (case-only clash with the component breaks imports on Windows/macOS).
 
+## PWA install affordance
+- The install button shows ONLY when a `beforeinstallprompt` was captured (non-iOS) or on iOS Safari (which has no prompt API). A captured prompt is the "installable AND not already installed" signal — when the app IS installed Chrome stops firing it, so the button disappears. Do NOT go back to "any Chromium browser gets a button": that showed how-to-install instructions to users who already had the app installed and were browsing in a tab.
+- `related_applications` with a `platform: 'webapp'` entry must stay in `public/site.webmanifest`, and `refreshInstalledFromPlatform()` must stay called at boot. Together they are the only way to detect "already installed" from a browser TAB (`display-mode: standalone` only reports true inside the installed app).
+- Supported platforms only: never on computers (laptop/PC/Chromebook — see `isTouchDeviceKind`), never on iOS non-Safari, macOS Safari or Kindle Silk.
+
 ## PWA update pipeline
 - `__EZW_BUILD_ID__` MUST stay declared as a `readonly` global in `eslint.config.js`, and must stay injected by `define` in `vite.config.js`. Same value is written to `dist/version.json`. Remove the eslint global and lint fails — that is the intended tripwire, not a lint bug to silence.
 - TWO build identifiers, generated automatically on every deploy, never hand-bumped:

@@ -348,33 +348,36 @@ export function isSamsungInternet({ userAgent = '' } = {}) {
 
 // Whether the install button should exist on this device AT ALL.
 //
-// IT DOES NOT DEPEND ON `beforeinstallprompt` HAVING FIRED. That used to be the
-// whole rule, and it was unreliable in exactly the way users reported:
-//   - the event is gated on Chrome's engagement heuristic, so a perfectly
-//     installable phone saw NO button at all until it had been used for a while;
-//   - Brave and other Chromium forks often never expose the API, so the button
-//     was hidden on browsers that CAN install perfectly well from their menu.
-// Both are "the affordance is missing where installing actually works", which is
-// worse than showing instructions: the reader gets no route at all.
+// TWO ways to qualify, because two different user situations must both work:
 //
-// So the question asked here is narrower and honest: "can this browser install a
-// web app by SOME route — ours or its own menu?" The prompt API only decides
-// whether the button is a ONE-TAP install or opens instructions (see
-// resolveInstallTarget), never whether the button exists.
+//   A. This is iOS Safari. There is no prompt API there at all, and Share →
+//      Add to Home Screen is the only route, so the button must exist without
+//      any event. This is the ONLY case where a missing prompt still gets a
+//      button.
 //
-// Takes the whole device classification so the rule lives here, testable:
-//   - iOS / iPadOS: only SAFARI can add to the Home Screen. Chrome, Firefox,
-//     Edge and Opera there are WebKit shells with no such menu item.
-//   - macOS Safari: no install route for web apps.
-//   - Amazon Silk (Kindle Fire): cannot install a PWA at all.
-//   - every other browser (Chrome, Edge, Brave, Samsung, Opera, Firefox on
-//     Android, Chromium forks): has a manual "Install / Add to Home screen".
+//   B. A `beforeinstallprompt` was actually captured (`nativePromptReady`).
+//      This is the reliable signal: Chrome fires it when the app is installable
+//      AND not already installed. Crucially it is ALSO the signal we need for
+//      the reported bug — when the PWA is already installed, Chrome stops
+//      firing it, so the button correctly disappears instead of offering
+//      instructions for an app the user already has.
+//
+// The earlier version returned true for every Chromium browser whether or not a
+// prompt existed, to avoid hiding the button on Brave. That over-corrected: an
+// installed PWA in a browser TAB has no prompt, so the button came back and told
+// the user how to install something they already had.
+//
+// Unsupported platforms are still excluded outright:
+//   - iOS non-Safari: WebKit shells with no Add to Home Screen item,
+//   - macOS Safari: no install route for web apps,
+//   - Amazon Silk (Kindle Fire): cannot install a PWA.
 //
 // `ios` is kept as an optional override for callers/tests that only know the
 // platform, and is treated as "iOS Safari".
 export function computeInstallSupported({
   browserFamily,
   iOSBrowser = 'safari',
+  nativePromptReady = false,
   ios = false,
 } = {}) {
   // Platform-only callers: "iOS" from an older source means iOS Safari.
@@ -383,9 +386,13 @@ export function computeInstallSupported({
   if (family === 'ios') return iOSBrowser === 'safari';
   if (family === 'safari-desktop') return false; // no install route on macOS
   if (family === 'silk') return false; // Kindle Fire cannot install PWAs
-  // Everything else can install from its own menu even if it never tells us via
-  // beforeinstallprompt. The prompt only upgrades the button to one tap.
-  return true;
+
+  // Every other browser qualifies ONLY once Chrome has handed us a prompt. That
+  // is the installable-and-not-already-installed signal; without it we cannot
+  // tell "installable, engagement pending" from "already installed", and the
+  // safe answer is to show nothing rather than instructions for an app the user
+  // already has.
+  return Boolean(nativePromptReady);
 }
 
 // GPU families that cannot run the frosted-glass effect at a usable frame rate.
@@ -584,8 +591,22 @@ export const usePwaStore = create((set) => ({
   setInstallSupported: (installSupported) => set({ installSupported }),
   setNativePromptSupported: (nativePromptSupported) =>
     set({ nativePromptSupported }),
+  // A captured prompt is installability evidence in its own right (see
+  // computeInstallSupported), so it flips `installSupported` too. Without this,
+  // a prompt arriving AFTER boot would fill installEvent but leave the button
+  // hidden — the store was classified once at load, before the event existed.
   setInstallEvent: (installEvent) =>
-    set({ installEvent, nativePromptReady: Boolean(installEvent) }),
+    set((state) => ({
+      installEvent,
+      nativePromptReady: Boolean(installEvent),
+      installSupported: installEvent
+        ? true
+        : computeInstallSupported({
+            browserFamily: state.browserFamily,
+            iOSBrowser: state.iOSBrowser,
+            nativePromptReady: false,
+          }),
+    })),
   setNeedRefresh: (needRefresh) => set({ needRefresh }),
   setAutoApplying: (autoApplying) => set({ autoApplying }),
   // Snooze the toast WITHOUT forgetting that an update is waiting. It comes
@@ -603,6 +624,40 @@ export const usePwaStore = create((set) => ({
   setOfflineReady: (offlineReady) => set({ offlineReady }),
   dismissOfflineReady: () => set({ offlineReady: false }),
 }));
+
+// ---------------------------------------------------------------------------
+// DETECTING "ALREADY INSTALLED" FROM A BROWSER TAB
+// ---------------------------------------------------------------------------
+// When the app IS installed, Chrome stops firing `beforeinstallprompt` — so the
+// button falls back to instructions, which is exactly the wrong thing to show to
+// someone who already has the app. `display-mode: standalone` only helps while
+// running INSIDE the installed app; browse the same site in a normal tab and it
+// reads false, with nothing recorded, so the button came back.
+//
+// `getInstalledRelatedApps()` is the only API that answers this from a tab. It
+// needs `related_applications` in the manifest with a `platform: 'webapp'` entry
+// matching this app's id (see public/site.webmanifest).
+//
+// Chromium-only and promise-based, so every call is guarded: on any other
+// browser, or any failure, we simply learn nothing and keep the current state.
+export async function refreshInstalledFromPlatform() {
+  if (typeof navigator === 'undefined') return;
+  if (typeof navigator.getInstalledRelatedApps !== 'function') return;
+  let apps;
+  try {
+    apps = await navigator.getInstalledRelatedApps();
+  } catch {
+    return; // unsupported / blocked / requires a user gesture: leave state alone
+  }
+  if (!Array.isArray(apps)) return;
+
+  // Any returned entry means the platform considers this origin installed.
+  // We declared exactly one related webapp, so a non-empty list is conclusive.
+  if (apps.length > 0) {
+    const state = usePwaStore.getState();
+    if (!state.installedHint) state.markInstalled();
+  }
+}
 
 // Which form factors the install affordance is FOR.
 //
@@ -1072,14 +1127,26 @@ export function initPwa() {
   store.setInstallDevice(device);
   store.setNativePromptSupported(nativePromptSupported);
   // Pass the WHOLE classification, not a pre-reduced `ios` flag: the rule
-  // (Safari-only on iOS, never on macOS Safari or Kindle Silk) lives inside
-  // computeInstallSupported so it cannot drift from the caller.
+  // (Safari-only on iOS, never on macOS Safari/Kindle Silk, and otherwise only
+  // once a prompt exists) lives inside computeInstallSupported so it cannot
+  // drift from the caller.
+  //
+  // `nativePromptReady` here covers the case where the prompt was captured by
+  // boot.js BEFORE this bundle ran — without it the button would stay hidden
+  // until something else re-evaluated the store.
   store.setInstallSupported(
     computeInstallSupported({
       browserFamily: device.browserFamily,
       iOSBrowser: device.iOSBrowser,
+      nativePromptReady: Boolean(usePwaStore.getState().installEvent),
     })
   );
+
+  // Ask the platform whether this app is ALREADY installed. `display-mode`
+  // cannot see that from a normal browser tab, which is exactly the case where
+  // the button used to reappear with install instructions for an app the user
+  // already has. Async and best-effort: it only ever turns the button OFF.
+  refreshInstalledFromPlatform();
 
   // Classify the device once, before first paint, and expose it as a document
   // attribute so CSS can downgrade the heavy decoration without React having to
