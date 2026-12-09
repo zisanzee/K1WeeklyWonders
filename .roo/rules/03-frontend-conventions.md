@@ -24,7 +24,11 @@
 - Content-heavy pages keep copy/imagery in a content file. NEVER rename `teacherOnboardingContent.js` to `teacherOnboarding.js` (case-only clash with the component breaks imports on Windows/macOS).
 
 ## PWA install affordance
-- The install button shows ONLY when a `beforeinstallprompt` was captured (non-iOS) or on iOS Safari (which has no prompt API). A captured prompt is the "installable AND not already installed" signal — when the app IS installed Chrome stops firing it, so the button disappears. Do NOT go back to "any Chromium browser gets a button": that showed how-to-install instructions to users who already had the app installed and were browsing in a tab.
+- The install button's rule is per PROMPT CAPABILITY, not a flat "has a prompt" (`isPromptCapableFamily`):
+  - **Prompt-capable** (chromium/edge/opera/samsung/brave): show ONLY when a `beforeinstallprompt` was captured. That is the "installable AND not already installed" signal — an installed app stops firing it, so the button hides.
+  - **Not prompt-capable but installable manually** (firefox, unknown/`other`): show UNCONDITIONALLY. Firefox never fires the prompt; requiring one hid its only route (reported on Firefox Android, whose menu has "Add app to Home screen").
+  - **Never** (iOS non-Safari, macOS Safari, Kindle Silk): hide. iOS Safari shows it with no prompt, the only exception.
+  Do NOT go back to "any Chromium browser gets a button": that showed how-to-install instructions to users who already had the app installed and were browsing in a tab.
 - `related_applications` with a `platform: 'webapp'` entry must stay in `public/site.webmanifest`, and `refreshInstalledFromPlatform()` must stay called at boot. Together they are the only way to detect "already installed" from a browser TAB (`display-mode: standalone` only reports true inside the installed app).
 - Supported platforms only: never on computers (laptop/PC/Chromebook — see `isTouchDeviceKind`), never on iOS non-Safari, macOS Safari or Kindle Silk.
 

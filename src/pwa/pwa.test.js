@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   shouldOfferInstall,
   computeInstallSupported,
+  isPromptCapableFamily,
   detectInstallDevice,
   isTouchDeviceKind,
   isInstallRoute,
@@ -156,7 +157,25 @@ describe('install button visibility', () => {
       'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/120.0 Mobile/15E148 Safari/605.1.15',
     kindle:
       'Mozilla/5.0 (Linux; U; Android 9; KFTRWI) AppleWebKit/537.36 (KHTML, like Gecko) Silk/120.1.1 like Chrome/120.0.0.0 Safari/537.36',
+    firefoxAndroid:
+      'Mozilla/5.0 (Android 14; Mobile; rv:120.0) Gecko/120.0 Firefox/120.0',
+    firefoxDesktop:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0',
   };
+
+  // REPORTED: Firefox Android has "Add app to Home screen" in its menu, but the
+  // button never appeared because Firefox never fires beforeinstallprompt.
+  it('shows the button on Firefox, which has no prompt API at all', () => {
+    expect(buttonVisible(UA.firefoxAndroid)).toBe(true);
+    // Desktop Firefox is still a computer, so the touch-device rule hides it —
+    // but the install ROUTE is recognised (that is what this asserts).
+    expect(
+      computeInstallSupported({
+        browserFamily: 'firefox',
+        nativePromptReady: false,
+      })
+    ).toBe(true);
+  });
 
   it('shows the button on TOUCH devices where install is possible', () => {
     expect(buttonVisible(UA.iphoneSafari)).toBe(true);
@@ -335,20 +354,19 @@ describe('computeInstallSupported', () => {
     expect(computeInstallSupported({ browserFamily: 'silk' })).toBe(false);
   });
 
-  it('is TRUE for a non-iOS browser ONLY once a prompt is captured', () => {
+  it('is TRUE for a PROMPT-CAPABLE browser only once a prompt is captured', () => {
     // A captured beforeinstallprompt is the installable-and-not-already-installed
     // signal. Without it we cannot distinguish "engagement pending" from "already
     // installed", and showing instructions to someone who already has the app is
-    // the reported bug — so no prompt means no button.
+    // a reported bug — so no prompt means no button.
     for (const browserFamily of [
       'chromium',
       'brave',
       'edge',
-      'firefox',
       'opera',
       'samsung',
-      'other',
     ]) {
+      expect(isPromptCapableFamily(browserFamily), browserFamily).toBe(true);
       expect(
         computeInstallSupported({ browserFamily, nativePromptReady: true }),
         browserFamily
@@ -357,6 +375,19 @@ describe('computeInstallSupported', () => {
         computeInstallSupported({ browserFamily, nativePromptReady: false }),
         browserFamily
       ).toBe(false);
+    }
+  });
+
+  // REPORTED: "why does install / how to install not show up on Firefox Android?
+  // it has the option in settings." Firefox never fires beforeinstallprompt, so
+  // requiring one hid its ONLY install route.
+  it('is TRUE for browsers that never fire a prompt but DO install manually', () => {
+    for (const browserFamily of ['firefox', 'other']) {
+      expect(isPromptCapableFamily(browserFamily), browserFamily).toBe(false);
+      expect(
+        computeInstallSupported({ browserFamily, nativePromptReady: false }),
+        browserFamily
+      ).toBe(true);
     }
   });
 

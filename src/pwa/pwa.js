@@ -346,31 +346,47 @@ export function isSamsungInternet({ userAgent = '' } = {}) {
   return /SamsungBrowser\//.test(userAgent);
 }
 
+// Does this browser family expose `beforeinstallprompt` AT ALL?
+//
+// This is the question that separates two very different situations which both
+// present as "no prompt captured":
+//
+//   - A PROMPT-CAPABLE browser with no prompt = the app is installable but
+//     Chrome's engagement gate has not opened yet, OR it is already installed.
+//     Either way there is nothing useful to offer, so the button hides. This is
+//     what fixed the "instructions shown for an app I already installed" bug.
+//
+//   - A NON-PROMPT-CAPABLE browser NEVER produces a prompt, so "no prompt" says
+//     nothing about installability. Firefox (all platforms) and Safari are in
+//     this group, and Firefox Android genuinely has "Add app to Home screen" in
+//     its menu — hiding the button there hid the ONLY route Firefox users have.
+//
+// Reported bug this encodes: "why does install / how to install not show up on
+// Firefox Android? it has the option in settings."
+const PROMPT_CAPABLE_FAMILIES = new Set([
+  'chromium',
+  'edge',
+  'opera',
+  'samsung',
+  'brave',
+]);
+
+export function isPromptCapableFamily(browserFamily) {
+  return PROMPT_CAPABLE_FAMILIES.has(browserFamily);
+}
+
 // Whether the install button should exist on this device AT ALL.
 //
-// TWO ways to qualify, because two different user situations must both work:
+// Four groups, in order:
 //
-//   A. This is iOS Safari. There is no prompt API there at all, and Share →
-//      Add to Home Screen is the only route, so the button must exist without
-//      any event. This is the ONLY case where a missing prompt still gets a
-//      button.
-//
-//   B. A `beforeinstallprompt` was actually captured (`nativePromptReady`).
-//      This is the reliable signal: Chrome fires it when the app is installable
-//      AND not already installed. Crucially it is ALSO the signal we need for
-//      the reported bug — when the PWA is already installed, Chrome stops
-//      firing it, so the button correctly disappears instead of offering
-//      instructions for an app the user already has.
-//
-// The earlier version returned true for every Chromium browser whether or not a
-// prompt existed, to avoid hiding the button on Brave. That over-corrected: an
-// installed PWA in a browser TAB has no prompt, so the button came back and told
-// the user how to install something they already had.
-//
-// Unsupported platforms are still excluded outright:
-//   - iOS non-Safari: WebKit shells with no Add to Home Screen item,
-//   - macOS Safari: no install route for web apps,
-//   - Amazon Silk (Kindle Fire): cannot install a PWA.
+//   1. iOS: only Safari can add to the Home Screen (no prompt API exists there).
+//   2. No install route at all: macOS Safari, Amazon Silk (Kindle Fire).
+//   3. PROMPT-CAPABLE browsers (Chrome/Edge/Opera/Samsung/Brave): require a
+//      captured prompt. Absence means "engagement pending" or "already
+//      installed" — and in both cases the button should hide.
+//   4. NON-PROMPT-CAPABLE browsers that still install manually — Firefox, and
+//      anything we classify as 'other' — get the button unconditionally, because
+//      waiting for a prompt that can never arrive would hide their only route.
 //
 // `ios` is kept as an optional override for callers/tests that only know the
 // platform, and is treated as "iOS Safari".
@@ -383,16 +399,17 @@ export function computeInstallSupported({
   // Platform-only callers: "iOS" from an older source means iOS Safari.
   const family = browserFamily ?? (ios ? 'ios' : 'other');
 
+  // 1 + 2: platforms with a known limit.
   if (family === 'ios') return iOSBrowser === 'safari';
   if (family === 'safari-desktop') return false; // no install route on macOS
   if (family === 'silk') return false; // Kindle Fire cannot install PWAs
 
-  // Every other browser qualifies ONLY once Chrome has handed us a prompt. That
-  // is the installable-and-not-already-installed signal; without it we cannot
-  // tell "installable, engagement pending" from "already installed", and the
-  // safe answer is to show nothing rather than instructions for an app the user
-  // already has.
-  return Boolean(nativePromptReady);
+  // 3: prompt-capable — the prompt is the installable-and-not-installed signal.
+  if (isPromptCapableFamily(family)) return Boolean(nativePromptReady);
+
+  // 4: no prompt API to wait for, but a real manual install route exists
+  // (Firefox's menu, or a browser we do not recognise). Show the guide.
+  return true;
 }
 
 // GPU families that cannot run the frosted-glass effect at a usable frame rate.
@@ -1711,14 +1728,18 @@ export const INSTALL_GUIDES = {
     ],
     note: 'If you only see “Add to phone”, Edge will create a shortcut to this page instead of a full app — that still works.',
   },
+  // Firefox Android's menu item is literally "Add app to Home screen" (verified
+  // on a real device), not "Install". Firefox also never fires
+  // beforeinstallprompt, so this guide is the ONLY route its users have — which
+  // is why computeInstallSupported shows the button for it without a prompt.
   'firefox-android': {
     title: 'Install on Android (Firefox)',
-    look: 'the ⋮ menu at the top right',
+    look: 'the ⋮ menu at the bottom right of Firefox',
     steps: [
-      'Tap ⋮, then tap “Install”.',
-      'Tap “Add to Home screen” to confirm.',
+      'Tap ⋮ (bottom right), then scroll down to “Add app to Home screen”.',
+      'Tap “Add” to confirm.',
     ],
-    note: 'If “Install” is missing, open the site once more — Firefox only offers it after a repeat visit.',
+    note: 'The icon appears on your home screen. If the item is missing, open the site once more and try again.',
   },
 
   // --- macOS ---------------------------------------------------------------
