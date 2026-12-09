@@ -114,12 +114,42 @@ export async function hardReload() {
       //    reload fetches the new shell. A device with no worker at all skips
       //    straight to the reload, which is a plain network fetch.
       if (promoted) await waitForControllerChange(3000);
+
+      // 4. NOTHING was promoted (no waiting worker and no new one arrived). The
+      //    worker is still registered, so reloading now would be answered by its
+      //    stale shell and the same chunk would fail again — burning the reload
+      //    cooldown and landing the user back on this error screen. Clear the
+      //    shell caches so the reload must fetch the current index.html.
+      if (!promoted) await clearShellCaches();
     }
   } catch {
     // Best effort on locked-down school browsers / private mode. Fall through
     // to the reload regardless.
   }
   window.location.reload();
+}
+
+// Deletes the caches that can answer a navigation with an old build. Mirrors
+// isShellCacheName() in pwa.js: the Workbox precache plus this app's runtime
+// caches. The worker is deliberately NOT unregistered here — the error screen is
+// a normal-recovery path and the worker is what makes offline use possible; the
+// reload re-registers/re-precaches anyway.
+async function clearShellCaches() {
+  try {
+    if (typeof caches === 'undefined' || typeof caches.keys !== 'function') {
+      return;
+    }
+    const names = await caches.keys();
+    await Promise.all(
+      names
+        .filter(
+          (name) => /^workbox-precache/i.test(name) || name.indexOf('ezw-') === 0
+        )
+        .map((name) => caches.delete(name))
+    );
+  } catch {
+    /* storage unavailable — the reload is still attempted */
+  }
 }
 
 // Guards against a reload loop. If the chunk is genuinely MISSING rather than

@@ -1509,86 +1509,125 @@ function promoteWaitingWorker() {
   }
 }
 
+// Caches that can answer a navigation with a STALE SHELL. While any of these is
+// present, reloading can land on the OLD index.html no matter how many times it
+// is tried — the reported "it refreshed but the version number stayed the same".
+function isShellCacheName(name) {
+  return /^workbox-precache/i.test(name) || name.indexOf('ezw-') === 0;
+}
+
 export function applyUpdate() {
-  // NOTE: deliberately does NOT require updateSW. The original version returned
-  // early when it was null, which is exactly how the button became dead: a tab
-  // whose registration had not completed yet had a visible "Refresh" that did
-  // nothing at all. Nothing to activate simply means a plain reload is needed.
+  // NOTE: deliberately does NOT require updateSW. Returning early when it was
+  // null is how the button once became dead: a tab whose registration had not
+  // completed had a visible "Refresh" that did nothing.
   if (applyingUpdate) return false;
   applyingUpdate = true;
+  usePwaStore.getState().setAutoApplying(true);
 
-  // Nothing waiting (no worker at all, or it was promoted by another tab)? A
-  // reload is still correct — a plain navigation fetches the current deploy —
-  // and it is what keeps the toast's Refresh button working on every device.
-  const hasSomethingToApply = hasWaitingUpdate();
+  let done = false;
+  const finishReload = () => {
+    if (done) return;
+    done = true;
+    window.location.reload();
+  };
 
-  let reloaded = false;
-
-  const cleanup = () => {
+  // Fallback reload that CANNOT land on a stale shell.
+  //
+  // Deleting the caches is not quite enough on its own: while the worker is still
+  // registered, its navigate-fallback can still answer a navigation. So this
+  // UNREGISTERS the worker as well, making the reload a pure network fetch of the
+  // currently deployed index.html. The new page re-registers the worker straight
+  // away, which re-precaches the NEW shell — so offline support comes back
+  // immediately and nothing is left broken.
+  //
+  // Used only when the new worker failed to take control within the timeout, so
+  // it cannot fire during a normal update.
+  const hardResetThenReload = async () => {
     try {
-      navigator.serviceWorker?.removeEventListener(
-        'controllerchange',
-        onControllerChange
-      );
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((reg) => reg.unregister()));
+    } catch {
+      /* non-fatal: cache clearing below still helps */
+    }
+    try {
+      if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+        const names = await caches.keys();
+        await Promise.all(
+          names.filter(isShellCacheName).map((name) => caches.delete(name))
+        );
+      }
     } catch {
       /* non-fatal */
     }
+    finishReload();
   };
 
-  // Declared before the handler that calls it, so neither the linter nor the
-  // temporal dead zone can be an issue.
-  function reloadOnce() {
-    if (reloaded) return;
-    reloaded = true;
-    cleanup();
-    window.location.reload();
-  }
-
-  function onControllerChange() {
-    // A short delay lets the new worker's clientsClaim settle; navigating
-    // instantly can still be served by the outgoing worker on some browsers.
-    setTimeout(reloadOnce, 60);
-  }
-
+  let sw = null;
   try {
-    navigator.serviceWorker?.addEventListener(
-      'controllerchange',
-      onControllerChange
-    );
+    sw = navigator.serviceWorker || null;
   } catch {
-    /* no service worker support — the timeout below still reloads */
+    sw = null;
+  }
+  if (!sw) {
+    // No worker at all: nothing can serve a stale shell, so a plain reload is
+    // both safe and sufficient.
+    finishReload();
+    return true;
   }
 
-  if (hasSomethingToApply) {
-    // Post SKIP_WAITING straight to the waiting worker (updateSW(true) is a
-    // no-op in 'autoUpdate' mode), then also ask the library, so this works
-    // whichever register type the page happens to be running under.
-    promoteWaitingWorker();
-    updateSW?.(true);
-    // Normally skipWaiting + clientsClaim reloads us within a few hundred
-    // milliseconds. If nothing arrives (activation failed, or no
-    // controllerchange), reload anyway rather than stranding the app on the
-    // old build behind a button that appears dead.
-    setTimeout(reloadOnce, 1200);
-  } else {
-    // Nothing waiting: a plain navigation fetches the current deploy, which is
-    // correct and is what keeps Refresh working on every device.
-    setTimeout(reloadOnce, 0);
+  // WHY WE WAIT FOR `controllerchange` BEFORE RELOADING:
+  //
+  // Reloading straight after SKIP_WAITING races the new worker's activation. The
+  // navigation then gets answered by the OLD worker (or the still-old precache)
+  // and serves the PREVIOUS index.html — the page looks refreshed but is the SAME
+  // build. The user then clicks something and hits a stale lazy chunk
+  // ("something went wrong"), and only that screen's reload actually updates.
+  //
+  // `controllerchange` is the browser telling us the NEW worker now controls this
+  // page, so the reload after it is guaranteed to be served the new shell. That
+  // is the only moment a reload reliably applies the update.
+  let sawControllerChange = false;
+  const onControllerChange = () => {
+    if (sawControllerChange) return;
+    sawControllerChange = true;
+    // Small delay so clientsClaim settles on browsers that fire the event
+    // marginally before the claim completes.
+    setTimeout(finishReload, 80);
+  };
+  try {
+    sw.addEventListener('controllerchange', onControllerChange);
+  } catch {
+    /* older engines: the fallback below still clears caches and reloads */
   }
 
-  // If the reload was blocked entirely (some managed school browsers suppress
-  // programmatic navigation), re-arm so the toast's button still works on a
-  // second tap. The `reloaded` flag keeps this from causing a second reload.
+  // Nudge everything that could produce the new worker: promote one already in
+  // `waiting`, force a check in case it has not been fetched, and ask the
+  // library (which serves 'prompt' mode).
+  promoteWaitingWorker();
+  registrationRef?.update?.().catch(() => {});
+  updateSW?.(true);
+
+  // If the new worker takes control, the handler above reloads. If it does NOT
+  // (activation failed, no new worker, or this was the server-probe-only path),
+  // we must not trust the cached shell — clear it and reload onto the network.
   setTimeout(() => {
-    if (!reloaded) {
-      cleanup();
+    if (sawControllerChange) return;
+    try {
+      sw.removeEventListener('controllerchange', onControllerChange);
+    } catch {
+      /* non-fatal */
+    }
+    hardResetThenReload();
+  }, 5000);
+
+  // Re-arm if the reload was blocked entirely (managed school browsers can
+  // suppress programmatic navigation) so a second attempt is possible.
+  setTimeout(() => {
+    if (!done) {
       applyingUpdate = false;
-      // Also drop the auto-update "already applying" flag: if it stayed set, the
-      // toast would be suppressed for ever and the update would have no visible
-      // affordance left at all.
       usePwaStore.getState().setAutoApplying(false);
     }
-  }, 8000);
+  }, 15000);
 
   return true;
 }
