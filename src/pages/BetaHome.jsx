@@ -126,6 +126,9 @@ const DECOR_KEYFRAMES = `
 @keyframes bh-crown-sway { 0%,100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-3px) rotate(4deg); } }
 @keyframes bh-aurora-a { 0%,100% { transform: translate3d(-6%,0,0) scale(1,1); opacity: .5; } 50% { transform: translate3d(8%,3%,0) scale(1.18,1.25); opacity: .95; } }
 @keyframes bh-aurora-b { 0%,100% { transform: translate3d(7%,2%,0) scale(1.1,1.2); opacity: .85; } 50% { transform: translate3d(-8%,-2%,0) scale(1,1); opacity: .45; } }
+@keyframes bh-logo-bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes bh-dice { 0%,100% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
+@keyframes bh-heartbeat { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
 `;
 
 // Glossy 3D card colors lifted straight from the logo's lettering and
@@ -164,6 +167,17 @@ const TEXT_MUTED = "#a8c6e0";
 // picks it up at once and they stay consistent.
 const PANEL_BACKGROUND =
   "radial-gradient(140% 90% at 50% 0%, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.04) 42%, rgba(255,255,255,0) 68%), linear-gradient(165deg, rgba(226,244,255,0.16) 0%, rgba(186,230,253,0.07) 100%)";
+
+// The one frosted-glass style every panel shares. A module-level constant so the
+// style object is created once (not rebuilt on each render of the page), and so
+// the vendor-prefixed property is spelled correctly in exactly one place — it
+// was previously written `WebkitbackdropFilter` (lower-case b) in five spots,
+// which Safari/iOS silently ignored, so those panels had no frosting there.
+const GLASS_STYLE = {
+  background: PANEL_BACKGROUND,
+  backdropFilter: "blur(10px)",
+  WebkitBackdropFilter: "blur(10px)",
+};
 
 // Winter artwork behind the Weekly Champions card only. Its sky is transparent
 // (alpha 0), so the page's dark winter background shows through untouched and
@@ -610,64 +624,74 @@ function ProgressBadge({ progress, className = "" }) {
 }
 
 // ---------------------------------------------------------------------------
-// PointsBadge / MissionBonusBadge — what playing THIS game is worth
+// TrophyPointsToken — what playing THIS game is worth
 // ---------------------------------------------------------------------------
 // Trophies are a LEADERBOARD currency only; they never change the stats a
 // teacher reads (see src/games/trophyPoints.js). The child is told the stake
-// before they tap Play, which is the whole point: a featured game pays more and
-// that should be visible, not buried in a rules page.
+// before they tap Play, which is the whole point: a featured game pays +4 and
+// that has to be visible, not buried in a rules page.
 //
-// TWO separate components, placed in two different corners of the card, and
-// both absolute overlays so neither can change a card's size:
-//   • PointsBadge       top-left, under the FEATURED pill — "+4" for one play.
-//   • MissionBonusBadge bottom-left — the one-off +5 mission offer, which is a
-//     standing offer ("play 4 different games this week") and not a property of
-//     this particular game, so it is the same on every card.
+// A STRIKED COIN, not a pill. The earlier version was a flat 20px "🏆 +4"
+// capsule, then a tall plaque captioned "TROPHIES" — the caption was noise (the
+// trophy glyph already says what the number means) and the plaque was narrow
+// and boxy. This is a round medal: the glyph and the number share one circle,
+// which reads instantly as "this many trophies" with no words at all.
 //
-// Deliberately kept apart: stacking three pills in one column pushed past the
-// icon stage into the title on a narrow card. Two corners keeps every card
-// identical and the badge row legible at 3-across on a school tablet.
-
-// The gold pill. A gloss sweep is CSS-only (compositor thread, one element per
-// card) rather than a Framer loop, which would tick the main thread for as long
-// as the page is open.
-function PointsBadge({ points }) {
+// It is an ABSOLUTE overlay in GameCard, so it cannot change a card's size —
+// the "cards stay the same, just badges appear" rule. At 46–52px it clears the
+// CENTRED icon stage beside it and never crowds the artwork or the title.
+//
+// NO animation. A gloss sweep across the face was tried and removed: this
+// element is repeated once per card, so a dozen of them swept in unison read as
+// a shimmering page rather than as one reward, and it was the only thing on the
+// grid moving on arrival. The coin is a static object; the halo behind it is
+// painted once and left alone.
+function TrophyPointsToken({ points }) {
   return (
-    <span
-      title={`Earn ${points} trophies for every completed play`}
-      className="relative inline-flex items-center gap-1 overflow-hidden rounded-full py-0.5 pl-1 pr-2 text-[10px] font-black text-amber-950 shadow-md ring-1 ring-white/85 sm:py-1 sm:pl-1.5 sm:pr-2.5 sm:text-xs sm:ring-2"
-      style={{
-        fontFamily: FONT,
-        background: "linear-gradient(135deg, #fef3c7 0%, #fcd34d 42%, #f59e0b 100%)",
-        boxShadow: "0 4px 10px -3px rgba(120,53,15,0.45), inset 0 1px 0 rgba(255,255,255,0.85)",
-      }}
+    <div
+      className="relative"
+      title={`Earn ${points} trophies every time you finish this game`}
+      aria-label={`Worth ${points} trophies per play`}
     >
+      {/* Static halo — a radial gradient rather than a blurred box, so it hugs
+          the round shape instead of showing a square shadow. */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 skew-x-[-18deg] bg-white/55"
-        style={{ animation: "bh-shine 4.5s ease-in-out infinite" }}
+        className="pointer-events-none absolute -inset-2 rounded-full"
+        style={{
+          background:
+            "radial-gradient(circle, rgba(253,224,71,0.55) 0%, rgba(251,191,36,0.22) 48%, transparent 74%)",
+        }}
       />
-      <span className="relative flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white/75 text-amber-700 sm:h-4 sm:w-4">
-        <Icon name="trophy" size="0.72em" />
-      </span>
-      <span className="relative tracking-tight">+{points}</span>
-    </span>
-  );
-}
 
-function MissionBonusBadge() {
-  return (
-    <span
-      title="Complete the weekly mission — play 4 different games — for 5 extra trophies"
-      className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-black text-white shadow-sm ring-1 ring-white/70 sm:px-2 sm:text-[10px]"
-      style={{
-        fontFamily: FONT,
-        background: "linear-gradient(135deg, #f0abfc 0%, #a855f7 55%, #7c3aed 100%)",
-      }}
-    >
-      <Icon name="sparkle" size="0.62em" className="text-fuchsia-100" />
-      MISSION +5
-    </span>
+      <div
+        className="relative flex h-[46px] w-[46px] flex-col items-center justify-center rounded-full text-amber-950 shadow-lg ring-2 ring-white/90 sm:h-[52px] sm:w-[52px]"
+        style={{
+          fontFamily: FONT,
+          // Light at the top-left, deep at the bottom-right: the classic coin
+          // read, and what makes the rim look struck rather than printed.
+          background:
+            "radial-gradient(circle at 32% 24%, #fffdf2 0%, #fde68a 26%, #fbbf24 58%, #b45309 100%)",
+          boxShadow:
+            "0 5px 12px -4px rgba(120,53,15,0.65), inset 0 1px 0 rgba(255,255,255,0.95), inset 0 -2px 5px rgba(146,64,14,0.45)",
+        }}
+      >
+        {/* Inner rim: one faint ring just inside the edge, which is what a real
+            coin has and what stops the gradient reading as a plain blob. */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-[3px] rounded-full ring-1 ring-amber-700/25"
+        />
+
+        <span className="relative -mb-px flex items-center justify-center text-amber-800/90">
+          <Icon name="trophy" size="0.85em" />
+        </span>
+
+        <span className="relative text-[15px] font-black leading-none tracking-tight drop-shadow-[0_1px_0_rgba(255,255,255,0.75)] sm:text-[17px]">
+          +{points}
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -766,10 +790,19 @@ function TimerLeaderboardCard({ classId, playerName }) {
       }
     };
     load();
-    const interval = setInterval(load, 60_000);
+    // Only poll while the tab is actually on screen. A classroom tablet left
+    // open all day would otherwise hit the API every minute for a leaderboard
+    // nobody can see — and wake a sleeping Render instance for it. Coming back
+    // to the tab refreshes immediately, so the board is never stale on return.
+    const poll = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    const interval = setInterval(poll, 60_000);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       cancelled = true;
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [classId]);
 
@@ -791,12 +824,8 @@ function TimerLeaderboardCard({ classId, playerName }) {
 
   return (
     <div
-      className="bh-panel relative mx-auto w-full max-w-2xl overflow-hidden rounded-[1.75rem] sm:rounded-[2rem] border-[3px] sm:border-4 border-sky-100/30 shadow-xl sm:shadow-2xl"
-      style={{
-        background: PANEL_BACKGROUND,
-        backdropFilter: "blur(10px)",
-        WebkitbackdropFilter: "blur(10px)",
-      }}
+      className="bh-panel relative mx-auto w-full max-w-2xl overflow-hidden rounded-[1.75rem] sm:rounded-[2rem] border-[3px] sm:border-4 border-sky-100/30 shadow-xl sm:shadow-2xl inset-shadow-2xs inset-shadow-white/40"
+      style={GLASS_STYLE}
     >
       {/* Decorative winter scene: cover + bottom anchor keeps the trees and the
           cottage in frame at every card height. Its transparent sky lets the
@@ -937,7 +966,7 @@ function TimerLeaderboardCard({ classId, playerName }) {
                   <div className="mt-1.5 sm:mt-2 w-full flex flex-col items-center">
                     <div
                       className={cn(
-                        "w-full rounded-t-2xl sm:rounded-t-3xl rounded-b-md sm:rounded-b-lg shadow-lg sm:shadow-2xl ring-2 sm:ring-4 ring-violet-300/70 flex flex-col-reverse items-center justify-end pb-1 sm:pb-2",
+                        "w-full rounded-t-2xl sm:rounded-t-3xl rounded-b-md sm:rounded-b-lg shadow-[0_0_22px_4px_rgba(196,181,253,0.5)] sm:shadow-[0_0_30px_8px_rgba(196,181,253,0.5)] ring-2 sm:ring-4 ring-violet-300/70 flex flex-col-reverse items-center justify-end pb-1 sm:pb-2",
                         podiumHeights[0]
                       )}
                       style={{ background: podiumBg[0] }}
@@ -1073,6 +1102,8 @@ function CardLights({ flip = false }) {
       draggable={false}
       loading="lazy"
       decoding="async"
+      // Pure ornament: never let it compete with the logo or the game icons.
+      fetchPriority="low"
       className="game-card-lights pointer-events-none absolute inset-x-0 top-0 h-auto w-full select-none"
       style={{
         objectFit: "contain",
@@ -1092,8 +1123,13 @@ function CardLights({ flip = false }) {
 // target, the greeting tick, leaderboard polling, progress fetches — and
 // without this every one of those rebuilt the entire grid. Props here are all
 // stable (registry objects, a callback from useCallback, primitives), so the
-// comparison is cheap and the skip is real. `motion.create` does not memoise.
-const GameCard = memo(motion.create(function GameCard({
+// comparison is cheap and the skip is real.
+//
+// Plain `memo(function …)`, NOT `memo(motion.create(function …))`: the card
+// passes no motion props to itself, so the motion.create wrapper only added a
+// second component layer (and a visual-element + ref plumbing) per card for no
+// effect. The animated element is the motion.div this component renders.
+const GameCard = memo(function GameCard({
   game,
   index,
   progress,
@@ -1127,21 +1163,34 @@ const GameCard = memo(motion.create(function GameCard({
   const skipEntrance = reduceMotion || lowPower;
 
   return (
+    // The entrance plays when the card scrolls into view (once), not on mount.
+    // On mount EVERY card — including the ones far below the fold that the
+    // child cannot see yet — started a spring simulation at the same moment the
+    // page was busiest, and by the time the child scrolled down those cards had
+    // long finished animating unseen. Triggering on view spends the springs
+    // only on cards that are actually visible, and the flourish is still seen.
+    //
+    // The stagger delay is per ROW (`index % 3`), not cumulative: the old
+    // `index * 0.07` made the 12th card wait ~0.9s before it even began.
     <motion.div
       initial={skipEntrance ? false : { opacity: 0, y: 40, scale: 0.92, rotate: -2 }}
-      animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+      whileInView={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+      viewport={{ once: true, amount: 0.15 }}
       transition={
         skipEntrance
           ? { duration: 0 }
-          : { delay: 0.04 + index * 0.07, type: "spring", stiffness: 280, damping: 22 }
+          : { delay: 0.04 + (index % 3) * 0.07, type: "spring", stiffness: 280, damping: 22 }
       }
-      whileHover={isOpen ? {} : {}}
-      className="relative cv-card"
+      className="group/card relative cv-card"
       style={{ fontFamily: FONT }}
     >
       {isOpen && (
+        // `group-hover/card`, not `group-hover`: this glow is a SIBLING of the
+        // link that carries `group`, so the unnamed variant never matched and
+        // the intended brighten-on-hover never fired. The named group lives on
+        // this wrapper, which contains both.
         <div
-          className="card-glow hidden sm:block absolute -inset-3 rounded-[2rem] opacity-35 blur-2xl -z-10 transition-opacity duration-300 group-hover:opacity-60"
+          className="card-glow hidden sm:block absolute -inset-3 rounded-[2rem] opacity-35 blur-2xl -z-10 transition-opacity duration-300 group-hover/card:opacity-60 group-focus-within/card:opacity-60"
           style={{ background: gradient }}
         />
       )}
@@ -1160,8 +1209,13 @@ const GameCard = memo(motion.create(function GameCard({
         }}
         whileHover={isOpen ? { y: -8, transition: { duration: 0.18, ease: "easeOut" } } : {}}
         whileTap={isOpen ? { y: 0, scale: 0.97 } : {}}
+        // `transition-shadow`, not `transition-all`: Framer drives this
+        // element's transform (whileHover/whileTap) by writing inline styles
+        // every frame, and a CSS `transition: all` on top of that smooths each
+        // of those writes a second time — the hover lift felt mushy and cost
+        // extra style work. Only the shadow/ring should be CSS-transitioned.
         className={cn(
-          "group relative flex flex-col overflow-hidden rounded-[1.5rem] sm:rounded-[2rem] p-4 sm:p-6 md:p-7 shadow-lg sm:shadow-2xl ring-[3px] sm:ring-4 ring-white/70 transition-all duration-200",
+          "group relative flex flex-col overflow-hidden rounded-[1.5rem] sm:rounded-[2rem] p-4 sm:p-6 md:p-7 shadow-lg sm:shadow-2xl ring-[3px] sm:ring-4 ring-white/70 transition-shadow duration-200 outline-none focus-visible:ring-cyan-200 focus-visible:ring-[5px]",
           isOpen ? "cursor-pointer" : "cursor-not-allowed"
         )}
         style={{ background: gradient }}
@@ -1185,9 +1239,34 @@ const GameCard = memo(motion.create(function GameCard({
         {/* Inner shine */}
         <div className="pointer-events-none absolute inset-0 rounded-[inherit] bg-gradient-to-br from-white/30 via-white/8 to-black/15 sm:from-white/40 sm:via-white/10 sm:to-black/20" />
 
-        {/* Corner blurs */}
-        <div className="hidden sm:block pointer-events-none absolute -top-6 -right-6 h-24 w-24 rounded-full bg-white/18 blur-2xl" />
-        <div className="hidden sm:block pointer-events-none absolute -bottom-8 -left-8 h-28 w-28 rounded-full bg-black/8 blur-2xl" />
+        {/* Snow cap: a scalloped drift along the top edge of every playable card,
+            so the cards look like they are wearing snow. Two static gradients on
+            one tiny element — no image, no filter, no animation. z-[5] keeps it
+            under the badges and pills that sit in the top corners. */}
+        {isOpen && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 z-[5] h-3 sm:h-4 opacity-90"
+            style={{
+              backgroundImage:
+                "linear-gradient(#fff, #fff), radial-gradient(circle at 50% 0, #fff 0 52%, rgba(255,255,255,0) 56%)",
+              backgroundSize: "100% 4px, 22px 100%",
+              backgroundRepeat: "no-repeat, repeat-x",
+            }}
+          />
+        )}
+
+        {/* Corner light/shade. Radial gradients rather than `blur-2xl` discs:
+            same soft falloff, but no filter pass — and these repeat on every
+            card, so three fewer blur layers per card on desktop. */}
+        <div
+          className="hidden sm:block pointer-events-none absolute -top-10 -right-10 h-40 w-40 rounded-full"
+          style={{ background: "radial-gradient(circle, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0) 68%)" }}
+        />
+        <div
+          className="hidden sm:block pointer-events-none absolute -bottom-12 -left-12 h-44 w-44 rounded-full"
+          style={{ background: "radial-gradient(circle, rgba(0,0,0,0.10) 0%, rgba(0,0,0,0) 68%)" }}
+        />
 
         {/* Game number badge — bonus games get a "BONUS" pill instead of a digit */}
         {displayNumber !== "" &&
@@ -1257,13 +1336,10 @@ const GameCard = memo(motion.create(function GameCard({
               </div>
             </motion.div>
           )}
-          {isOpen && <PointsBadge points={trophyPoints} />}
-          {/* The standing mission offer. Third in the SAME column rather than
-              a bottom corner: the card's bottom edge is the centred Play
-              button, and a pill there landed on top of it on a narrow card.
-              The icon stage below is 64px tall on mobile, so three compact
-              pills clear it. */}
-          {isOpen && <MissionBonusBadge />}
+          {/* The per-play trophy token, directly under the FEATURED pill when
+              there is one. The column's own gap sets the spacing, so a
+              non-featured card simply starts with the token. */}
+          {isOpen && <TrophyPointsToken points={trophyPoints} />}
         </div>
 
         {/* The child's own record for this game — an overlay under the number
@@ -1285,15 +1361,19 @@ const GameCard = memo(motion.create(function GameCard({
 
         {/* Icon stage */}
         <div className="relative z-10 mb-3 sm:mb-4 flex h-16 sm:h-24 items-center justify-center">
+          {/* Icon halo as a gradient, not a blurred disc (see corner note above). */}
           <div className="absolute inset-0 flex items-center justify-center">
-            <div className="h-16 w-16 sm:h-28 sm:w-28 rounded-full bg-white/20 sm:bg-white/25 blur-xl sm:blur-2xl" />
+            <div
+              className="h-24 w-24 sm:h-40 sm:w-40 rounded-full"
+              style={{ background: "radial-gradient(circle, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0.16) 40%, rgba(255,255,255,0) 70%)" }}
+            />
           </div>
           <WobbleIcon game={game} isOpen={isOpen} />
         </div>
 
         {/* Title */}
         <h3
-          className="relative z-10 text-center text-base sm:text-lg md:text-xl leading-tight text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.2)] sm:drop-shadow-[0_3px_6px_rgba(0,0,0,0.25)]"
+          className="relative z-10 text-balance text-center text-base sm:text-lg md:text-xl leading-tight text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.2)] sm:drop-shadow-[0_3px_6px_rgba(0,0,0,0.25)]"
           style={{ fontFamily: FONT, fontWeight: 800 }}
         >
           {game.title}
@@ -1307,52 +1387,71 @@ const GameCard = memo(motion.create(function GameCard({
             and collapses the surrounding spaces, and `break-words` keeps a long
             skill line from overflowing the card. */}
         <p
-          className="relative z-10 mt-1 whitespace-pre-line break-words text-center text-[11px] sm:mt-1.5 sm:text-sm leading-snug text-white/92 drop-shadow-sm font-medium sm:font-semibold"
+          className="relative z-10 mt-1 whitespace-pre-line break-words text-pretty text-center text-[11px] sm:mt-1.5 sm:text-sm leading-snug text-white/92 drop-shadow-sm font-medium sm:font-semibold"
           style={{ fontFamily: FONT, fontWeight: 500 }}
         >
           {game.subtitle}
         </p>
 
-        {/* Progress badges */}
-        <div className="relative z-10">
-          <ProgressBadge progress={progress} />
-        </div>
-
-        {/* Play button */}
+        {/* Play button. The streak/mistake badges are an absolute overlay near
+            the number badge now (see above), so they no longer sit here in the
+            card's flow — that is what used to make a played game's card taller
+            than an unplayed one. */}
         {isOpen && (
           <div className="relative z-10 mt-4 sm:mt-5 flex justify-center">
             <motion.span
               whileHover={{ scale: 1.06 }}
               whileTap={{ scale: 0.95 }}
-              className="group/btn inline-flex items-center gap-1.5 sm:gap-2 rounded-full px-4 py-2 sm:px-7 sm:py-3 text-xs sm:text-base font-black text-white shadow-md sm:shadow-[0_10px_25px_-5px_rgba(0,0,0,0.35)] ring-2 sm:ring-4 ring-white/60 transition-all"
+              className="relative overflow-hidden inline-flex items-center gap-1.5 sm:gap-2 rounded-full px-4 py-2 sm:px-7 sm:py-3 text-xs sm:text-base font-black text-white shadow-md sm:shadow-[0_10px_25px_-5px_rgba(0,0,0,0.35)] ring-2 sm:ring-4 ring-white/60"
               style={{
                 fontFamily: FONT,
                 background: "linear-gradient(145deg, rgba(255,255,255,0.22) 0%, rgba(0,0,0,0.22) 100%)",
               }}
             >
+              {/* Glint that sweeps across the button once per hover/focus. It
+                  only moves while the card is being interacted with, so it costs
+                  nothing at rest. */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 -skew-x-12 -translate-x-full bg-gradient-to-r from-transparent via-white/45 to-transparent transition-transform duration-700 ease-out group-hover:translate-x-[320%] group-focus-visible:translate-x-[320%]"
+              />
               <Icon name="play" size="0.8em" />
               Play now
-              <Icon name="arrowRight" size="0.9em" />
+              {/* Nudges forward when the card is hovered or focused, so the
+                  button reads as "go" without any extra animation loop. */}
+              <span className="inline-flex transition-transform duration-200 group-hover:translate-x-1 group-focus-visible:translate-x-1">
+                <Icon name="arrowRight" size="0.9em" />
+              </span>
             </motion.span>
           </div>
         )}
       </MotionLink>
     </motion.div>
   );
-}));
+});
 
 // ===========================================================================
 // SurpriseCard — plays a random unlocked game each time it's tapped
 // ===========================================================================
-function SurpriseCard({ games, onOpen, reduceMotion }) {
+// Memoised for the same reason as GameCard: every prop is stable (a useMemo'd
+// list, a useCallback, a boolean), so unrelated page re-renders skip it.
+const SurpriseCard = memo(function SurpriseCard({ games, onOpen, reduceMotion }) {
   const [rolling, setRolling] = useState(false);
+  const timerRef = useRef(null);
+  // Same low-power rule as GameCard: no spring entrance on weak devices.
+  const lowPower = useLowPower();
+  const skipEntrance = reduceMotion || lowPower;
+
+  // Clear the pending pick if the card unmounts mid-roll (e.g. the child taps a
+  // different card), so it can't navigate somewhere after the fact.
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
 
   const launch = () => {
     if (rolling || games.length === 0) return;
     setRolling(true);
     // A brief dice-roll gives a "picked just for you" beat before we jump —
     // one short timeout (no interval), so it's cheap and always clears.
-    window.setTimeout(() => {
+    timerRef.current = window.setTimeout(() => {
       const pick = games[Math.floor(Math.random() * games.length)];
       setRolling(false);
       onOpen(pick.to);
@@ -1364,14 +1463,15 @@ function SurpriseCard({ games, onOpen, reduceMotion }) {
 
   return (
     <motion.div
-      initial={reduceMotion ? false : { opacity: 0, y: 40, scale: 0.92, rotate: -2 }}
-      animate={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+      initial={skipEntrance ? false : { opacity: 0, y: 40, scale: 0.92, rotate: -2 }}
+      whileInView={{ opacity: 1, y: 0, scale: 1, rotate: 0 }}
+      viewport={{ once: true, amount: 0.15 }}
       whileHover={{ y: -8, scale: 1.02 }}
-      className="relative"
+      className="group/card relative"
       style={{ fontFamily: FONT }}
     >
       <div
-        className="hidden sm:block absolute -inset-3 rounded-[2rem] opacity-45 blur-2xl -z-10"
+        className="hidden sm:block absolute -inset-3 rounded-[2rem] opacity-45 blur-2xl -z-10 transition-opacity duration-300 group-hover/card:opacity-70 group-focus-within/card:opacity-70"
         style={{ background: gradient }}
       />
       <motion.button
@@ -1379,7 +1479,7 @@ function SurpriseCard({ games, onOpen, reduceMotion }) {
         onClick={launch}
         whileTap={{ scale: 0.96 }}
         aria-label="Play a surprise random game"
-        className="group relative flex h-full w-full flex-col overflow-hidden rounded-[1.5rem] sm:rounded-[2rem] p-4 sm:p-6 md:p-7 shadow-lg sm:shadow-2xl ring-[3px] sm:ring-4 ring-white/70 cursor-pointer"
+        className="group relative flex h-full w-full flex-col overflow-hidden rounded-[1.5rem] sm:rounded-[2rem] p-4 sm:p-6 md:p-7 shadow-lg sm:shadow-2xl ring-[3px] sm:ring-4 ring-white/70 cursor-pointer outline-none focus-visible:ring-cyan-200 focus-visible:ring-[5px]"
         style={{ background: gradient }}
       >
         {/* Same garland as the game cards, mirrored so the surprise tile does
@@ -1401,21 +1501,19 @@ function SurpriseCard({ games, onOpen, reduceMotion }) {
 
         {/* Icon stage — dice rolls while a game is being picked */}
         <div className="relative z-10 mb-3 sm:mb-4 flex h-16 sm:h-24 items-center justify-center">
-          <motion.span
-            animate={
-              rolling
-                ? { rotate: [0, 360], scale: [1, 1.25, 1] }
-                : { rotate: [-6, 6, -6] }
-            }
-            transition={{
-              duration: rolling ? 0.5 : 3,
-              repeat: rolling ? 0 : Infinity,
-              ease: "easeInOut",
-            }}
-            className="text-6xl sm:text-7xl md:text-8xl drop-shadow-[0_6px_10px_rgba(0,0,0,0.2)]"
-          >
-            🎲
-          </motion.span>
+          {/* Idle wobble is a CSS keyframe (it used to be an infinite Framer
+              loop ticking the main thread for the life of the page). The roll
+              itself is a one-shot Framer spin on the inner element, so the two
+              never fight over the same transform. */}
+          <span className={cn("inline-block", !rolling && "animate-[bh-dice_3s_ease-in-out_infinite]")}>
+            <motion.span
+              animate={rolling ? { rotate: 360, scale: [1, 1.25, 1] } : { rotate: 0, scale: 1 }}
+              transition={rolling ? { duration: 0.5, ease: "easeInOut" } : { duration: 0 }}
+              className="inline-block text-6xl sm:text-7xl md:text-8xl drop-shadow-[0_6px_10px_rgba(0,0,0,0.2)]"
+            >
+              🎲
+            </motion.span>
+          </span>
         </div>
 
         <h3
@@ -1438,13 +1536,15 @@ function SurpriseCard({ games, onOpen, reduceMotion }) {
           >
             <Icon name="dice" size="0.8em" />
             Play
-            <Icon name="arrowRight" size="0.9em" />
+            <span className="inline-flex transition-transform duration-200 group-hover:translate-x-1 group-focus-visible:translate-x-1">
+              <Icon name="arrowRight" size="0.9em" />
+            </span>
           </span>
         </div>
       </motion.button>
     </motion.div>
   );
-}
+});
 
 // ===========================================================================
 // Divider — polished gradient underline replacing the squiggle
@@ -1516,7 +1616,7 @@ function SectionHeader({ icon, eyebrow, title, accent, icon2 }) {
           <Icon name={icon} size="1em" />
         </span>
         <h2
-          className="text-xl sm:text-2xl md:text-3xl lg:text-4xl leading-tight tracking-tight"
+          className="text-balance text-xl sm:text-2xl md:text-3xl lg:text-4xl leading-tight tracking-tight"
           style={{
             fontFamily: FONT,
             color: TEXT_DARK,
@@ -1638,20 +1738,15 @@ function LoveButton({ reduceMotion }) {
       <motion.span
         key={presses}
         aria-hidden="true"
-        className="relative flex items-center justify-center text-xl sm:text-2xl"
+        // The resting heartbeat is a CSS keyframe (an infinite Framer loop for a
+        // button that just sits there); the per-press jump stays one-shot Framer.
+        className={cn(
+          "relative flex items-center justify-center text-xl sm:text-2xl",
+          presses === 0 && !reduceMotion && "animate-[bh-heartbeat_1.9s_ease-in-out_infinite]"
+        )}
         initial={reduceMotion || presses === 0 ? false : { scale: 1 }}
-        animate={
-          reduceMotion
-            ? undefined
-            : presses === 0
-              ? { scale: [1, 1.12, 1] }
-              : { scale: [1, 1.45, 1] }
-        }
-        transition={
-          presses === 0
-            ? { duration: 1.9, repeat: Infinity, ease: "easeInOut" }
-            : { duration: 0.42, ease: "easeOut" }
-        }
+        animate={reduceMotion || presses === 0 ? undefined : { scale: [1, 1.45, 1] }}
+        transition={{ duration: 0.42, ease: "easeOut" }}
         style={{ color: "#831843" }}
       >
         <Icon name="heart" size="1em" />
@@ -1699,13 +1794,12 @@ function PlayerName({ playerName, roleLabel, roleIcon, action }) {
     if (!el) return undefined;
     const update = () => setTruncated(el.scrollWidth > el.clientWidth + 1);
     update();
+    // ResizeObserver already fires on window resizes that change the name's
+    // box, so a separate window "resize" listener only ran the same measurement
+    // twice per resize frame.
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    window.addEventListener("resize", update);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", update);
-    };
+    return () => ro.disconnect();
   }, [playerName]);
 
   const nameStyle = {
@@ -1975,12 +2069,8 @@ function PreviousGamesSection({ games, progressByGame, isTeacher, onOpen, reduce
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
           aria-controls={panelId}
-          className="bh-panel group flex w-full items-center justify-center gap-2 rounded-full border-2 border-sky-100/30 px-4 py-3 text-xs font-black text-white shadow-lg transition hover:border-white/40 sm:gap-3 sm:px-6 sm:py-4 sm:text-base"
-          style={{
-            background: PANEL_BACKGROUND,
-            backdropFilter: "blur(10px)",
-            WebkitbackdropFilter: "blur(10px)",
-          }}
+          className="bh-panel group flex w-full items-center justify-center gap-2 rounded-full border-2 border-sky-100/30 px-4 py-3 text-xs font-black text-white shadow-lg transition hover:border-white/40 hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-200/70 sm:gap-3 sm:px-6 sm:py-4 sm:text-base"
+          style={GLASS_STYLE}
         >
           <span className="text-base text-sky-200 sm:text-xl" aria-hidden="true">
             <Icon name="trophy" size="1em" />
@@ -2364,12 +2454,8 @@ function BetaHomeContent() {
           initial={reduceMotion ? false : { opacity: 0, y: 16, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ type: "spring", stiffness: 260, damping: 24 }}
-          className="bh-panel relative overflow-hidden rounded-[1.75rem] sm:rounded-[2.25rem] border-[3px] sm:border-4 border-sky-100/30 shadow-xl sm:shadow-2xl px-4 py-4 sm:px-7 sm:py-6"
-          style={{
-            background: PANEL_BACKGROUND,
-            backdropFilter: "blur(10px)",
-            WebkitbackdropFilter: "blur(10px)",
-          }}
+          className="bh-panel relative overflow-hidden rounded-[1.75rem] sm:rounded-[2.25rem] border-[3px] sm:border-4 border-sky-100/30 shadow-xl sm:shadow-2xl inset-shadow-2xs inset-shadow-white/40 px-4 py-4 sm:px-7 sm:py-6"
+          style={GLASS_STYLE}
         >
           {/* Icy ghosted corner glyphs. Snowflake and pine rather than dice and
               puzzle so the hero belongs to the winter scene; still at very low
@@ -2398,21 +2484,23 @@ function BetaHomeContent() {
                   forever, for a purely decorative glow. The soft edge comes
                   from the gradient's own stops instead, which costs nothing to
                   rotate because only the transform changes. */}
-              <motion.div
-                animate={reduceMotion ? { rotate: 0 } : { rotate: 360 }}
-                transition={{ duration: 45, repeat: Infinity, ease: "linear" }}
-                className="hidden sm:block absolute -inset-4 md:-inset-5 rounded-full opacity-35"
+              {/* Both hero loops below are CSS keyframes now. They were two
+                  infinite Framer animations on the FIRST screenful — the part of
+                  the page that is on screen the whole time — each writing a
+                  transform on the main thread every frame. CSS runs them on the
+                  compositor. Reduced-motion users get them frozen centrally by
+                  index.css (same mechanism as every other animate-[...] here). */}
+              <div
+                className="hidden sm:block absolute -inset-4 md:-inset-5 rounded-full opacity-35 animate-[bh-spin-slow_45s_linear_infinite]"
                 style={{
                   background:
                     "radial-gradient(closest-side, rgba(103,232,249,0.55) 0%, rgba(165,180,252,0.4) 45%, rgba(167,243,208,0.22) 68%, rgba(196,181,253,0) 100%)",
                 }}
               />
-              <motion.img
+              <img
                 src={LOGO_URL}
                 alt="EZ Wonders"
-                animate={reduceMotion ? { y: 0 } : { y: [0, -3, 0] }}
-                transition={{ duration: 3.5, repeat: Infinity, ease: "easeInOut" }}
-                className="relative h-auto w-20 sm:w-40 md:w-48 lg:w-60 drop-shadow-xl sm:drop-shadow-2xl"
+                className="relative h-auto w-20 sm:w-40 md:w-48 lg:w-60 drop-shadow-xl sm:drop-shadow-2xl animate-[bh-logo-bob_3.5s_ease-in-out_infinite]"
                 loading="eager"
                 decoding="async"
                 fetchPriority="high"
@@ -2462,12 +2550,7 @@ function BetaHomeContent() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ type: "spring", stiffness: 260, damping: 22 }}
           className="bh-panel relative z-10 mx-auto mb-10 mt-8 flex w-full max-w-lg flex-col items-center gap-3 sm:gap-4 rounded-[1.75rem] sm:rounded-[2.25rem] border-[3px] sm:border-4 border-sky-100/30 px-5 py-10 sm:px-8 sm:py-14 text-center shadow-xl sm:shadow-2xl"
-          style={{
-            fontFamily: FONT,
-            background: PANEL_BACKGROUND,
-            backdropFilter: "blur(10px)",
-            WebkitbackdropFilter: "blur(10px)",
-          }}
+          style={{ fontFamily: FONT, ...GLASS_STYLE }}
         >
           <Sparkle delay={0} className="absolute top-4 left-5 sm:top-5 sm:left-6 h-4 w-4 sm:h-5 sm:w-5" />
           <Sparkle delay={0.5} className="absolute top-6 right-6 sm:top-7 sm:right-8 h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -2656,12 +2739,8 @@ function BetaHomeContent() {
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
           transition={{ type: "spring", stiffness: 260, damping: 22 }}
-          className="bh-panel mx-auto max-w-5xl overflow-hidden rounded-[1.75rem] sm:rounded-[2.25rem] border-[3px] sm:border-4 border-sky-100/30 shadow-xl sm:shadow-2xl px-4 py-4 sm:px-7 sm:py-6 md:px-9 md:py-8 text-center relative"
-          style={{
-            background: PANEL_BACKGROUND,
-            backdropFilter: "blur(10px)",
-            WebkitbackdropFilter: "blur(10px)",
-          }}
+          className="bh-panel mx-auto max-w-5xl overflow-hidden rounded-[1.75rem] sm:rounded-[2.25rem] border-[3px] sm:border-4 border-sky-100/30 shadow-xl sm:shadow-2xl inset-shadow-2xs inset-shadow-white/40 px-4 py-4 sm:px-7 sm:py-6 md:px-9 md:py-8 text-center relative"
+          style={GLASS_STYLE}
         >
           <div className="pointer-events-none absolute -top-4 -right-4 text-5xl sm:text-7xl opacity-[0.09] text-sky-100">
             <Icon name="snowflake" size="1em" />

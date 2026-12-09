@@ -3,6 +3,11 @@ import { motion } from 'motion/react';
 import { fetchPlayerWeekly } from '@/api/logPlaySession';
 import { GAME_CATALOG } from '@/games/gameAccess';
 import { TROPHY_POINTS, WEEKLY_MISSION_TARGET } from '@/games/trophyPoints';
+// Vector icons, not emoji. `PlayedAtIcon` (a calendar) for "days learning" — it
+// names the THING being counted, where the old 🔥 implied a streak, which this
+// number is not. `PastWinnersIcon` (a trophy) is the same glyph the leaderboard
+// and stats panel already use for trophies.
+import { PastWinnersIcon, PlayedAtIcon } from '@/ui/statsIcons';
 
 // Maps a PlaySession game slug (game1…game9, bonusGame1) to a friendly
 // emoji + title so the mission tiles can show *which* games were played.
@@ -50,6 +55,77 @@ const TILE_COLORS = [
   'linear-gradient(145deg,#fb7185,#db2777)',
   'linear-gradient(145deg,#fbbf24,#f59e0b)',
 ];
+
+// ---------------------------------------------------------------------------
+// StatChip — one headline number with a vector icon in a coloured medallion
+// ---------------------------------------------------------------------------
+// Replaces two emoji (🏆 / 🔥) inside frosted boxes. Emoji render as different
+// bitmaps on every platform, cannot be recoloured, and sat at a different
+// optical weight from the type beside them, so the pair never looked designed.
+//
+// Layout is icon-medallion → value over caption. The value keeps the gradient
+// text fill it had (it is the loudest element on the home page and that reads
+// well on a tablet), and the caption is the only small text, so the number is
+// never competing with its own label.
+//
+// `from`/`to` tint the medallion, `glow` the soft halo behind it, and
+// `valueGradient` the number itself — three separate knobs rather than one,
+// because the gold chip wants a lighter medallion than its darkest text stop.
+function StatChip({ icon, value, label, from, to, glow, valueGradient, delay = 0 }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay }}
+      className="relative flex flex-1 items-center justify-center gap-2 rounded-2xl border-[3px] border-white/25 px-3 py-2 shadow-xl sm:flex-none sm:gap-2.5 sm:px-4 sm:py-2.5"
+      style={{
+        background: GLASS_BACKGROUND,
+        backdropFilter: 'blur(14px)',
+        WebkitBackdropFilter: 'blur(14px)',
+      }}
+    >
+      <span className="relative shrink-0">
+        {/* Halo. A radial gradient, not a blurred box, so it hugs the round
+            medallion instead of leaving a square smudge on the glass. */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-1.5 rounded-full"
+          style={{ background: `radial-gradient(circle, ${glow} 0%, transparent 72%)` }}
+        />
+        <span
+          className="relative flex h-8 w-8 items-center justify-center rounded-full text-white shadow-md ring-2 ring-white/60 sm:h-9 sm:w-9"
+          style={{
+            background: `linear-gradient(145deg, ${from} 0%, ${to} 100%)`,
+            boxShadow: `0 4px 10px -4px ${to}, inset 0 1px 0 rgba(255,255,255,0.6)`,
+          }}
+        >
+          {icon}
+        </span>
+      </span>
+
+      <div className="min-w-0 leading-none text-center sm:text-left">
+        <p
+          className="text-2xl font-black leading-none sm:text-3xl"
+          style={{
+            background: valueGradient,
+            WebkitBackgroundClip: 'text',
+            WebkitTextFillColor: 'transparent',
+            backgroundClip: 'text',
+            filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.25))',
+          }}
+        >
+          {value}
+        </p>
+        <p
+          className="mt-1 text-[10px] font-extrabold uppercase tracking-[0.12em] sm:text-[11px]"
+          style={{ color: TEXT_SOFT }}
+        >
+          {label}
+        </p>
+      </div>
+    </motion.div>
+  );
+}
 
 function MissionTile({ filled, emoji, index, reduceMotion }) {
   return (
@@ -164,79 +240,34 @@ export default function WeeklyGoals({ classId, playerName }) {
       className="relative z-10 mx-auto mt-5 w-full max-w-3xl px-3 sm:mt-7 sm:px-6"
       style={{ fontFamily: FONT }}
     >
-      {/* Top "always visible" stat chips — trophies + days learning */}
+      {/* Top "always visible" stat chips — trophies + days learning.
+          REAL ICONS, not emoji: 🏆 and 🔥 rendered as tiny colour bitmaps whose
+          look varies by device and which cannot take the panel's palette. Each
+          is now a vector glyph inside a coloured medallion, which matches the
+          rest of the chrome (see src/ui/statsIcons.js) and holds its shape at
+          any size. */}
       <div className="flex items-stretch justify-center gap-2.5 sm:gap-3">
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="flex flex-1 items-center justify-center gap-2 rounded-2xl border-[3px] border-white/25 px-3 py-2 shadow-xl sm:flex-none sm:gap-2.5 sm:px-5 sm:py-2.5"
-          style={{ background: GLASS_BACKGROUND, backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}
-        >
-          <motion.span
-            animate={{ rotate: [-6, 8, -6] }}
-            transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-            className="text-2xl sm:text-3xl"
-          >
-            🏆
-          </motion.span>
-          <div className="leading-none text-center sm:text-left">
-            <p
-              className="text-2xl font-black sm:text-3xl"
-              style={{
-                color: '#ffca28',
-                background: 'linear-gradient(135deg,#ffe486 0%,#ffca28 55%,#ff8a3d 100%)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-                backgroundClip: 'text',
-                filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.25))',
-              }}
-            >
-              {trophies}
-            </p>
-            <p
-              className="mt-0.5 text-[10px] font-extrabold uppercase tracking-[0.12em] sm:text-[11px]"
-              style={{ color: TEXT_SOFT }}
-            >
-              Weekly trophies
-            </p>
-          </div>
-        </motion.div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.08 }}
-          className="flex flex-1 items-center justify-center gap-2 rounded-2xl border-[3px] border-white/25 px-3 py-2 shadow-xl sm:flex-none sm:gap-2.5 sm:px-5 sm:py-2.5"
-          style={{ background: GLASS_BACKGROUND, backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}
-        >
-          <motion.span
-            animate={{ scale: [1, 1.18, 1] }}
-            transition={{ duration: 1.7, repeat: Infinity }}
-            className="text-2xl sm:text-3xl"
-          >
-            🔥
-          </motion.span>
-          <div className="leading-none text-center sm:text-left">
-            <p
-              className="text-2xl font-black sm:text-3xl"
-              style={{
-                background: 'linear-gradient(135deg,#ff9ecb 0%,#ff4fa3 50%,#d6127a 100%)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-                backgroundClip: 'text',
-                filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.25))',
-              }}
-            >
-              {days}
-            </p>
-            <p
-              className="mt-0.5 text-[10px] font-extrabold uppercase tracking-[0.12em] sm:text-[11px]"
-              style={{ color: TEXT_SOFT }}
-            >
-              {days === 1 ? 'Day' : 'Days'} learning
-            </p>
-          </div>
-        </motion.div>
+        <StatChip
+          icon={<PastWinnersIcon className="h-4 w-4 sm:h-[18px] sm:w-[18px]" aria-hidden="true" />}
+          value={trophies}
+          label="Weekly trophies"
+          // Gold for trophies, matching the coin on the game cards.
+          from="#fbbf24"
+          to="#d97706"
+          glow="rgba(251,191,36,0.5)"
+          valueGradient="linear-gradient(135deg,#ffe486 0%,#ffca28 55%,#f59e0b 100%)"
+          delay={0}
+        />
+        <StatChip
+          icon={<PlayedAtIcon className="h-4 w-4 sm:h-[18px] sm:w-[18px]" aria-hidden="true" />}
+          value={days}
+          label={`${days === 1 ? 'Day' : 'Days'} learning`}
+          from="#fb7185"
+          to="#be123c"
+          glow="rgba(251,113,133,0.5)"
+          valueGradient="linear-gradient(135deg,#fda4af 0%,#fb7185 55%,#e11d48 100%)"
+          delay={0.08}
+        />
       </div>
 
       {/* Weekly mission card */}
