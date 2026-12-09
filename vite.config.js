@@ -72,19 +72,70 @@ import { VitePWA } from "vite-plugin-pwa";
 // bump by hand. `vite build` runs on every push to GitHub (Netlify), so this is
 // evaluated at the start of each of those builds.
 //
-// FORMAT:  <short git sha>-<compact UTC build time>
-//   e.g.  c6629a1-20261209T0803
+// TWO values come out of this:
 //
-//   - the git sha makes it traceable to a commit — you can go from the number
-//     shown on the homepage straight to the code that produced it;
-//   - the UTC timestamp makes it UNIQUE even when two deploys come from the same
-//     commit (a manual redeploy, or a retried build), which the update probe
-//     needs: two deploys sharing an id would look like "no update";
-//   - it is short enough to show in the footer without wrapping.
+//   1. VERSION — a short, readable, human-trackable number like `4.500`.
+//      Derived from the git commit count, so it increments BY ITSELF on every
+//      push with nothing to bump. Each commit = exactly one step up:
 //
-// Both halves are best-effort. Vercel/Netlify both expose the commit; git is
-// tried directly for local builds; if neither is available it falls back to the
-// timestamp alone rather than failing the build.
+//        commits   0..499  ->  4.500 .. 4.999   (500 values)
+//        commits 500..1498 ->  5.001 .. 5.999   (999 values)
+//        commits1499..2497 ->  6.001 .. 6.999
+//        ... and so on for ever
+//
+//      The minor part is always THREE digits and never `000`, so the sequence
+//      reads 4.500, 4.501 ... 4.999, 5.001, 5.002 ... exactly as asked. It only
+//      ever goes UP, because the commit count only goes up — that is what makes
+//      it trackable.
+//
+//   2. BUILD_ID — the existing `<sha>-<UTC timestamp>` string. Still needed,
+//      because VERSION alone is not unique per deploy: two deploys from the same
+//      commit share a version, and the update probe treats "same id" as "nothing
+//      changed", so such a deploy would never reach anyone. BUILD_ID stays as the
+//      precise identity; VERSION is purely for humans to read and track.
+//
+// Both are best-effort. Netlify/Vercel/GitHub expose the commit; git is tried
+// directly for local builds; with no git at all, VERSION falls back to a
+// timestamp-derived number that still increases.
+function gitCommitCount() {
+  // `git rev-list --count` counts COMMITS, which is what increments on a push.
+  // CI checkouts can be shallow, where the count would be wrong-but-lower, so a
+  // shallow repo is treated as unknown rather than trusted.
+  try {
+    const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+    if (shallow === 'true') return null;
+    const count = Number(
+      execFileSync('git', ['rev-list', '--count', 'HEAD'], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+        .toString()
+        .trim()
+    );
+    return Number.isFinite(count) && count > 0 ? count : null;
+  } catch {
+    return null;
+  }
+}
+
+// Builds the readable version. Pure so it can be reasoned about (and tested)
+// without git: it is just arithmetic on a commit count.
+//
+// Two-block shape, so the minor part is always 3 digits and never `000`:
+//   - the FIRST block runs 4.500 .. 4.999 (500 values);
+//   - every block after that runs X.001 .. X.999 (999 values), then rolls to
+//     (X+1).001 — which is the "4.999 -> 5.001" step that was asked for.
+function versionFromCommits(commits) {
+  const n = Math.max(0, Math.floor(commits) || 0);
+  if (n < 500) return `4.${500 + n}`;
+  const rest = n - 500;
+  const major = 5 + Math.floor(rest / 999);
+  const minor = (rest % 999) + 1;
+  return `${major}.${String(minor).padStart(3, '0')}`;
+}
 function shortSha() {
   const fromHost =
     process.env.COMMIT_REF || // Netlify
@@ -126,7 +177,23 @@ function compactUtc(date = new Date()) {
 const BUILD_TIME = new Date();
 const BUILD_STAMP = compactUtc(BUILD_TIME);
 const BUILD_SHA = shortSha();
+// Precise, unique-per-deploy identity. Drives the update probe; never shown to
+// users, so it only has to be correct, not pretty.
 const BUILD_ID = BUILD_SHA ? `${BUILD_SHA}-${BUILD_STAMP}` : BUILD_STAMP;
+
+const COMMIT_COUNT = gitCommitCount();
+// Readable, human-trackable version (e.g. 4.500). Shown in the footer.
+//
+// With no git (CI without history, or a tarball build) the commit count is
+// unknown. Rather than showing nothing, derive a number from the build clock:
+// minutes-since-2024 in the same 500-step shape. It is not comparable with the
+// git-derived numbers, so it is marked with a `+` suffix to make that obvious
+// instead of silently printing a misleadingly low version like `4.000`.
+const BUILD_VERSION = COMMIT_COUNT
+  ? versionFromCommits(COMMIT_COUNT)
+  : `${versionFromCommits(
+      Math.floor((BUILD_TIME.getTime() - Date.UTC(2024, 0, 1)) / 60000)
+    )}+`;
 
 function buildVersionFile() {
   return {
@@ -139,9 +206,13 @@ function buildVersionFile() {
         writeFileSync(
           target,
           JSON.stringify({
+            // `id` is the only field the update probe reads: precise and unique
+            // per deploy.
             id: BUILD_ID,
-            // Extra fields are purely informational; the probe only reads `id`.
+            // Purely informational / human-readable.
+            version: BUILD_VERSION,
             commit: BUILD_SHA || null,
+            commitCount: COMMIT_COUNT,
             builtAt: BUILD_TIME.toISOString(),
           }),
           'utf8'
@@ -158,6 +229,9 @@ export default defineConfig({
   // compares it with /version.json to detect that a different build is live.
   define: {
     __EZW_BUILD_ID__: JSON.stringify(BUILD_ID),
+    // The readable version the footer shows (e.g. "4.500"). Separate from the id
+    // on purpose: the probe needs uniqueness, humans need trackability.
+    __EZW_BUILD_VERSION__: JSON.stringify(BUILD_VERSION),
   },
 
   // `@` → src, so no import has to count `../` levels, and moving a file

@@ -22,7 +22,12 @@ import WeeklyGoals from "@/pages/WeeklyGoals";
 import { LOGO_URL } from "@/ui/brand";
 import PublicLanding from "@/pages/PublicLanding";
 import FeedbackButton from "@/ui/FeedbackButton";
-import { useInstallOffer, useLowPower, getBuildId } from "@/pwa/pwa";
+import {
+  useInstallOffer,
+  useLowPower,
+  getBuildId,
+  getBuildVersion,
+} from "@/pwa/pwa";
 import ContactStrip from "@/ui/ContactStrip";
 import WinterSnow from "@/ui/WinterSnow";
 
@@ -33,23 +38,30 @@ import WinterSnow from "@/ui/WinterSnow";
 // exists: a teacher can read it out when reporting a problem, and it is the same
 // value the update probe compares against /version.json.
 //
-// Renders NOTHING when there is no id — that is the dev/test case, where Vite
-// does not inject one — so the footer never shows an empty label.
+// Shows the READABLE version (e.g. `v. 4.500`), which increments automatically
+// on every deploy — see versionFromCommits in vite.config.js. The precise build
+// id (`d69939e-20261209T080309`) stays in the `title`, so a developer can still
+// get the exact deploy from the same element without cluttering the page.
 //
-// Deliberately a separate component so the rest of the page does not re-render
-// if this ever needs state, and so the id is read once rather than on every
-// render of a very large component.
+// Renders NOTHING when there is no version — the dev/test case, where Vite does
+// not inject one — so the footer never shows an empty label.
+//
+// Deliberately a separate memo'd component so the rest of this very large page
+// does not re-render for it, and so the values are read once.
 const VersionStamp = memo(function VersionStamp() {
+  const version = getBuildVersion();
   const buildId = getBuildId();
-  if (!buildId) return null;
+  // Prefer the readable version; fall back to the id if that is all we have.
+  const label = version || buildId;
+  if (!label) return null;
   return (
     <p
       className="mt-2 text-[10px] sm:text-[11px] font-semibold tracking-wide"
       style={{ color: TEXT_SOFT, opacity: 0.6 }}
-      // The full value in a title so it is still readable on a narrow phone.
-      title={`Build ${buildId}`}
+      // Exact deploy, for diagnosing a specific build.
+      title={buildId ? `Build ${buildId}` : undefined}
     >
-      v. {buildId}
+      v. {label}
     </p>
   );
 });

@@ -21,6 +21,8 @@ export default defineConfig([
         // to detect that a different build is live. Undefined in dev/test, which
         // is why pwa.js guards with `typeof`.
         __EZW_BUILD_ID__: 'readonly',
+        // The readable footer version (e.g. "4.500"), also injected by `define`.
+        __EZW_BUILD_VERSION__: 'readonly',
       },
       parserOptions: { ecmaFeatures: { jsx: true } },
     },

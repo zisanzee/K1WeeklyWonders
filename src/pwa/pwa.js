@@ -999,6 +999,23 @@ export function getBuildId() {
   }
 }
 
+// The READABLE version, e.g. "4.500" — what the footer shows and what a teacher
+// reads out. Derived at build time from the git commit count, so it increments
+// on every push with nothing to bump (see vite.config.js).
+//
+// Deliberately separate from getBuildId(): the probe needs an id that is unique
+// per deploy, while a human needs a number they can track. Two deploys from the
+// same commit share a version but not an id, which is exactly the right split.
+export function getBuildVersion() {
+  try {
+    return typeof __EZW_BUILD_VERSION__ === 'undefined'
+      ? ''
+      : String(__EZW_BUILD_VERSION__);
+  } catch {
+    return '';
+  }
+}
+
 // Register once per page load. Safe to call repeatedly.
 let initialised = false;
 
