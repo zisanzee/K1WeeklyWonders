@@ -14,7 +14,14 @@ export default defineConfig([
       reactRefresh.configs.vite,
     ],
     languageOptions: {
-      globals: globals.browser,
+      globals: {
+        ...globals.browser,
+        // Injected by Vite at build time (see `define` in vite.config.js). It is
+        // the id this bundle was compiled with, compared against /version.json
+        // to detect that a different build is live. Undefined in dev/test, which
+        // is why pwa.js guards with `typeof`.
+        __EZW_BUILD_ID__: 'readonly',
+      },
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
     rules: {

@@ -3,8 +3,10 @@ import {
   shouldOfferInstall,
   computeInstallSupported,
   detectInstallDevice,
+  isTouchDeviceKind,
   isInstallRoute,
   isAutoUpdateRoute,
+  registerGameRoutes,
   normalisePath,
   shouldAutoApplyUpdate,
   classifyLowPower,
@@ -110,12 +112,16 @@ describe('isSamsungInternet', () => {
 // THE VISIBILITY GUARANTEE, as one decision.
 //
 // `shouldOfferInstall` is the only thing that decides whether the button
-// renders, so these two describes cover the user's two requirements directly:
+// renders, so this describe covers all three requirements directly:
 //   1. a device that cannot install must never see it,
-//   2. an already-installed app must never see it.
+//   2. an already-installed app must never see it,
+//   3. a DESKTOP/laptop/Chromebook must never see it — installing to a home
+//      screen is a touch-device flow, and on desktop it is not even one-tap.
 describe('install button visibility', () => {
   // The full chain, exactly as PwaBadges calls it: classify the device, ask
   // whether install is possible, then ask whether the button should render.
+  // NOTE: deviceKind is passed through — omitting it is what let desktops show
+  // the button, so the test must mirror the component precisely.
   const buttonVisible = (ua, opts = {}) => {
     const device = detectInstallDevice({
       userAgent: ua,
@@ -132,6 +138,7 @@ describe('install button visibility', () => {
       standalone: opts.standalone ?? false,
       installedHint: opts.installedHint ?? false,
       installSupported,
+      deviceKind: device.deviceKind,
     });
   };
 
@@ -150,11 +157,85 @@ describe('install button visibility', () => {
       'Mozilla/5.0 (Linux; U; Android 9; KFTRWI) AppleWebKit/537.36 (KHTML, like Gecko) Silk/120.1.1 like Chrome/120.0.0.0 Safari/537.36',
   };
 
-  it('shows the button where install IS possible', () => {
-    expect(buttonVisible(UA.windowsChrome, { nativePromptSupported: true })).toBe(
-      true
-    );
+  it('shows the button on TOUCH devices where install is possible', () => {
     expect(buttonVisible(UA.iphoneSafari)).toBe(true);
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        { nativePromptSupported: true }
+      )
+    ).toBe(true);
+  });
+
+  // REPORTED: "the button shows up on windows too. it shouldn't show on computer
+  // devices". Installing to a home screen is a touch-device flow; on a desktop
+  // it only ever offers a multi-step menu, so it is pure noise each lesson.
+  it('NEVER shows the button on a computer, even with a prompt in hand', () => {
+    expect(buttonVisible(UA.windowsChrome, { nativePromptSupported: true })).toBe(
+      false
+    );
+    expect(buttonVisible(UA.windowsChrome, { nativePromptSupported: false })).toBe(
+      false
+    );
+    // macOS: neither Safari (no route) nor Chrome (a computer) shows it.
+    expect(buttonVisible(UA.macSafari)).toBe(false);
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        { nativePromptSupported: true }
+      )
+    ).toBe(false);
+    // Chromebook: a computer, even though Chrome there fires the prompt.
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        { nativePromptSupported: true }
+      )
+    ).toBe(false);
+    // Linux desktop.
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        { nativePromptSupported: true }
+      )
+    ).toBe(false);
+  });
+
+  // THE OTHER REPORTED BUG: the button was hidden on browsers that install fine
+  // from their own menu but never expose beforeinstallprompt. The prompt only
+  // decides one-tap vs instructions; it must NOT decide whether the button
+  // exists (on a touch device).
+  it('still shows the button on a phone when the prompt API never fires', () => {
+    // Brave: a Chrome UA that often hides the API, but has an Install menu item.
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 Brave/120',
+        { nativePromptSupported: false }
+      )
+    ).toBe(true);
+    // Chrome whose engagement heuristic has not fired yet.
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        { nativePromptSupported: false }
+      )
+    ).toBe(true);
+  });
+
+  it('treats a tablet as a touch device and a Chromebook as a computer', () => {
+    expect(isTouchDeviceKind('phone')).toBe(true);
+    expect(isTouchDeviceKind('tablet')).toBe(true);
+    for (const kind of ['chromebook', 'mac', 'windows', 'desktop']) {
+      expect(isTouchDeviceKind(kind), kind).toBe(false);
+    }
+    // Android tablet must show it; the UA has no "Mobile" token, which is how
+    // Android tablets identify themselves.
+    expect(
+      buttonVisible(
+        'Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        { nativePromptSupported: true }
+      )
+    ).toBe(true);
   });
 
   it('NEVER shows the button where install is impossible', () => {
@@ -166,28 +247,22 @@ describe('install button visibility', () => {
     // they never fire beforeinstallprompt. Offering install here would be a lie.
     expect(buttonVisible(UA.iphoneChrome)).toBe(false);
     expect(buttonVisible(UA.iphoneFirefox)).toBe(false);
-    // An older browser with no prompt API and no manual route.
-    expect(buttonVisible('Mozilla/5.0 (Windows NT 6.1; Trident/7.0; rv:11.0)')).toBe(
-      false
-    );
   });
 
   it('NEVER shows the button when the app is already installed', () => {
+    // Checked on a PHONE, because a desktop is now hidden regardless and would
+    // make these assertions pass for the wrong reason.
+    const android =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
     // 1. Running as an installed app (standalone/fullscreen/minimal-ui).
     expect(
-      buttonVisible(UA.windowsChrome, {
-        nativePromptSupported: true,
-        standalone: true,
-      })
+      buttonVisible(android, { nativePromptSupported: true, standalone: true })
     ).toBe(false);
     expect(buttonVisible(UA.iphoneSafari, { standalone: true })).toBe(false);
     // 2. We recorded an install on this device, even if it is later reopened in
     //    a normal browser tab.
     expect(
-      buttonVisible(UA.windowsChrome, {
-        nativePromptSupported: true,
-        installedHint: true,
-      })
+      buttonVisible(android, { nativePromptSupported: true, installedHint: true })
     ).toBe(false);
     // 3. Both at once.
     expect(
@@ -197,12 +272,27 @@ describe('install button visibility', () => {
 
   it('hides immediately when the browser installs the app', () => {
     // `appinstalled` sets standalone + the stored hint; either alone is enough.
-    expect(shouldOfferInstall({ standalone: true, installSupported: true })).toBe(
-      false
-    );
+    // deviceKind is a phone so the touch-device rule is not what hides it.
     expect(
-      shouldOfferInstall({ installedHint: true, installSupported: true })
+      shouldOfferInstall({
+        standalone: true,
+        installSupported: true,
+        deviceKind: 'phone',
+      })
     ).toBe(false);
+    expect(
+      shouldOfferInstall({
+        installedHint: true,
+        installSupported: true,
+        deviceKind: 'phone',
+      })
+    ).toBe(false);
+  });
+
+  it('defaults to NOT offering install when deviceKind is unknown', () => {
+    // Defensive: the store's initial value is 'desktop', so an un-classified
+    // first render must not flash the button on a computer.
+    expect(shouldOfferInstall({ installSupported: true })).toBe(false);
   });
 });
 
@@ -226,19 +316,22 @@ describe('computeInstallSupported', () => {
     expect(computeInstallSupported({ browserFamily: 'silk' })).toBe(false);
   });
 
-  it('follows the prompt API for every other browser', () => {
-    expect(
-      computeInstallSupported({
-        browserFamily: 'chromium',
-        nativePromptSupported: true,
-      })
-    ).toBe(true);
-    expect(
-      computeInstallSupported({
-        browserFamily: 'chromium',
-        nativePromptSupported: false,
-      })
-    ).toBe(false);
+  it('is TRUE for any browser with its own install menu, prompt or not', () => {
+    // The button must exist wherever the user has a route, even when the
+    // browser withholds beforeinstallprompt (Brave, un-engaged Chrome).
+    for (const browserFamily of [
+      'chromium',
+      'brave',
+      'edge',
+      'firefox',
+      'opera',
+      'samsung',
+      'other',
+    ]) {
+      expect(computeInstallSupported({ browserFamily }), browserFamily).toBe(
+        true
+      );
+    }
   });
 
   it('still accepts the legacy platform-only `ios` flag', () => {
@@ -648,12 +741,56 @@ describe('normalisePath / isAutoUpdateRoute', () => {
     expect(normalisePath('/')).toBe('/');
   });
 
-  it('only the home grid is free to reload', () => {
+  it('allows reloading on BROWSING surfaces, not just the home grid', () => {
+    // The old rule was an allow-list of exactly ['/'], which meant someone
+    // browsing elsewhere never qualified and their update waited indefinitely.
     expect(isAutoUpdateRoute('/')).toBe(true);
     expect(isAutoUpdateRoute('')).toBe(true);
+    expect(isAutoUpdateRoute('/some-future-page')).toBe(true);
+    expect(isAutoUpdateRoute('/4yearsoflove')).toBe(true);
+  });
+
+  it('NEVER reloads on a game route, whatever its shape', () => {
+    // A reload here would throw away the round in progress.
+    for (const route of [
+      '/47182',
+      '/90365',
+      '/25814',
+      '/61947',
+      '/83026',
+      '/14759',
+      '/20475',
+      '/59283',
+      '/36501',
+      '/72048',
+      '/98416',
+      '/51730',
+      '/84037',
+      '/29164',
+      '/60815',
+      '/73492',
+      '/48137',
+    ]) {
+      expect(isAutoUpdateRoute(route), route).toBe(false);
+    }
+    // Legacy aliases too.
+    expect(isAutoUpdateRoute('/game1')).toBe(false);
+    expect(isAutoUpdateRoute('/game16')).toBe(false);
+    expect(isAutoUpdateRoute('/bonus-game1')).toBe(false);
+  });
+
+  it('NEVER reloads where work is in progress', () => {
     expect(isAutoUpdateRoute('/teacher-onboarding')).toBe(false);
-    expect(isAutoUpdateRoute('/47182')).toBe(false);
     expect(isAutoUpdateRoute('/game-access')).toBe(false);
+    // Student login/QR route runs a request.
+    expect(isAutoUpdateRoute('/p/ABC123')).toBe(false);
+  });
+
+  it('registered game routes are rejected even if not game-shaped', () => {
+    // Belt and braces: main.jsx registers the real routes from the registry, so
+    // a future game with a non-numeric path is still protected.
+    registerGameRoutes(['/custom-game-path']);
+    expect(isAutoUpdateRoute('/custom-game-path')).toBe(false);
   });
 });
 

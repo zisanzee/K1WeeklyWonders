@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import { fileURLToPath, URL } from "node:url";
+import { writeFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
@@ -56,7 +57,49 @@ import { VitePWA } from "vite-plugin-pwa";
 // reloaded" guard resets and the page can reload forever. src/pwa.js does the
 // reload, from the page, behind a cooldown guard (AUTO_UPDATE_KEY).
 // ---------------------------------------------------------------------------
+// Writes `dist/version.json` with a unique id for this build.
+//
+// WHY: the service worker is the thing that can go stale, so asking IT whether
+// an update exists can only ever answer "maybe". This file is fetched with
+// `cache: 'no-store'` straight from the network (it matches no Workbox route),
+// so it is an authoritative "what is currently deployed?" answer. The app
+// compares it against the id it loaded and reloads when they differ.
+//
+// It is tiny, and `/version.json` is served `no-store` (see public/_headers) so
+// neither the browser nor any intermediary can pin it.
+// ONE id, computed once at config load, used BOTH as a compile-time constant in
+// the bundle and as the contents of dist/version.json. They MUST be the same
+// value: the running page compares the id it was BUILT with against the id the
+// SERVER is currently serving, and a difference means "a deploy landed".
+//
+// If the id were only written to the file, a stale page would read the new id on
+// its first probe and mistake it for its own build — the mismatch would never be
+// detected. That is why it is injected into the bundle rather than discovered.
+const BUILD_ID = String(Date.now());
+
+function buildVersionFile() {
+  return {
+    name: 'ezw-build-version',
+    apply: 'build',
+    // closeBundle runs after the publish directory has been written.
+    closeBundle() {
+      const target = fileURLToPath(new URL('./dist/version.json', import.meta.url));
+      try {
+        writeFileSync(target, JSON.stringify({ id: BUILD_ID }), 'utf8');
+      } catch {
+        // Never fail a deploy over a diagnostic file.
+      }
+    },
+  };
+}
+
 export default defineConfig({
+  // The build id this bundle was compiled with (see BUILD_ID above). pwa.js
+  // compares it with /version.json to detect that a different build is live.
+  define: {
+    __EZW_BUILD_ID__: JSON.stringify(BUILD_ID),
+  },
+
   // `@` → src, so no import has to count `../` levels, and moving a file
   // between folders never breaks its imports. This is what makes the games/
   // reorganisation surgical: files are grouped by concern without any import
@@ -71,6 +114,9 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+
+    // Build-id file for the SW-bypassing update probe (see src/pwa/pwa.js).
+    buildVersionFile(),
 
     VitePWA({
       // 'autoUpdate': the generated worker calls self.skipWaiting() on install,
@@ -137,6 +183,12 @@ export default defineConfig({
         // THE WHOLE POINT: shell only. Keep this list tiny.
         globPatterns: [
           "index.html",
+          // boot.js (public/) — the page's first script: the one-time cache
+          // reset and the install-prompt capture. index.html references it with
+          // a plain <script src>, so if it were runtime-only a cold offline boot
+          // would 404 it. Unhashed, so it is versioned by the precache revision;
+          // it is small, so precaching it costs nothing.
+          "boot.js",
           "assets/index-*.js",
           "assets/index-*.css",
           "assets/react-*.js",

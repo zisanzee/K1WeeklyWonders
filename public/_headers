@@ -63,6 +63,19 @@
 /index.html
   Cache-Control: public, max-age=0, must-revalidate
 
+# boot.js is the page's FIRST script and it carries the one-time cache-reset
+# logic. If it were cached even briefly, a device would keep running the old
+# reset code and we could never reach it with a fix. It must always be fetched
+# fresh — it is one small request, and the precache keeps it available offline.
+/boot.js
+  Cache-Control: public, max-age=0, must-revalidate
+
+# version.json is the build id the update probe reads to decide "a new deploy is
+# live". Any caching at all would make it answer with the OLD id and the app
+# would never learn an update exists — the exact failure it exists to prevent.
+/version.json
+  Cache-Control: no-store, no-cache, must-revalidate, max-age=0
+
 # The service worker MUST revalidate. A year-cached worker would pin old fetch
 # behaviour and the update prompt would never fire, so a deploy would reach no
 # one. Netlify's default already revalidates; this states it explicitly because

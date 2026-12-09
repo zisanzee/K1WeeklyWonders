@@ -18,7 +18,7 @@ import { ConfirmHost } from "@/ui/confirmDialog";
 import { usePlayerStore } from "@/auth/playerStore";
 import { startSystemConfigPolling } from "@/api/systemConfig";
 import PwaBadges, { InstallButton } from "@/pwa/PwaBadges";
-import { initPwa } from "@/pwa/pwa";
+import { initPwa, registerGameRoutes } from "@/pwa/pwa";
 import { GAME_REGISTRY } from "@/games/registry";
 
 // Vite fires `vite:preloadError` when a lazy chunk fails to load, BEFORE React
@@ -32,6 +32,13 @@ if (typeof window !== 'undefined') {
     recoverFromStaleChunk();
   });
 }
+
+// Tell the PWA layer which routes are games, BEFORE anything can navigate.
+// `isAutoUpdateRoute` refuses to auto-reload a game route (a reload would throw
+// away the round in progress); it needs the real list from the registry rather
+// than a hand-written copy that could drift. The 5-digit shape is also matched
+// there, so this is exactness on top of a safe default, not the only guard.
+registerGameRoutes(GAME_REGISTRY.map((game) => game.route));
 
 // Registers the (minimal) service worker that makes the app installable and
 // offline-capable, and wires up the online/offline and install-prompt listeners.

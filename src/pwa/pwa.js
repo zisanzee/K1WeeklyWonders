@@ -71,17 +71,40 @@ const INSTALLED_KEY = 'ezw.pwa.installed.v1';
 // there could sit on top of it. These are the entry points a visitor lands on.
 export const INSTALL_ROUTES = new Set(['/', '/teacher-onboarding']);
 
-// Surfaces where a waiting update is applied WITHOUT asking. This is exactly one
-// screen: the home grid, which every session starts and ends on, so reloading
-// there costs the user nothing.
+// Surfaces where a waiting update is applied WITHOUT asking — i.e. "browsing".
 //
-// Deliberately NOT broad. A reload mid-game throws away the round a child is
-// playing, a reload on the teacher panel can discard a form someone is halfway
-// through, and /teacher-onboarding is a multi-step form with typed answers —
-// none of those are "free". Everywhere else the update is still found and
-// offered as a toast, and it is applied automatically the moment the user is
-// back on the home grid (see the UPDATE MODEL note at the top of the file).
+// The rule is expressed as EXCLUSIONS (see isAutoUpdateRoute) rather than an
+// allow-list, because the previous allow-list was exactly one entry ('/') and
+// that was the reliability bug: someone browsing the teacher onboarding page or
+// the panel never qualified, so their update waited indefinitely even though
+// nothing was in progress. An allow-list can only ever under-apply.
+//
+// What must NOT auto-reload, and why:
+//   - a GAME route: a reload throws away the round a child is midway through.
+//     Every game route comes from games/registry.js, so it is matched by shape
+//     below and also registered explicitly (see registerGameRoutes).
+//   - /teacher-onboarding: a multi-step form with typed answers.
+//   - the student login/QR route /p/:code, which runs a login request.
+// Everything else is a browsing surface where a reload costs nothing.
+//
+// This set is kept as the explicit, always-safe list; games add themselves at
+// boot, and FORM_ROUTES are subtracted. Keeping it a real Set (not "anything")
+// means a route we have never considered defaults to SAFE-TO-RELOAD only if it
+// is not game-like — which is the behaviour we want for future pages.
 export const AUTO_UPDATE_ROUTES = new Set(['/']);
+
+// Routes that hold unsaved or in-flight work and must never auto-reload.
+export const FORM_ROUTES = new Set(['/teacher-onboarding', '/game-access']);
+
+// Routes that are a game, registered from the registry at boot so this module
+// stays dependency-free (it is in the eager entry graph).
+const GAME_ROUTES = new Set();
+
+export function registerGameRoutes(routes = []) {
+  for (const route of routes) {
+    if (route) GAME_ROUTES.add(normalisePath(route));
+  }
+}
 
 // Normalises a pathname so "/x/", "/x?y=1" and "/x#z" all compare equal to
 // "/x", and "" means "/". Shared by every route-set check below, so two of
@@ -98,8 +121,34 @@ export function isInstallRoute(pathname) {
 }
 
 // True when reloading on this route is free — i.e. the page may update itself.
+//
+// Computed from EXCLUSIONS, so a browsing surface qualifies even if nobody
+// remembered to list it. Order matters: the "never" checks come first.
 export function isAutoUpdateRoute(pathname) {
-  return AUTO_UPDATE_ROUTES.has(normalisePath(pathname));
+  const path = normalisePath(pathname);
+
+  // Never mid-game. Matched two ways:
+  //   - the registry routes registered at boot (exact),
+  //   - the registry's route shape: a 5-digit opaque code (e.g. /47182). This
+  //     also covers a legacy /gameN alias and any game added later that has not
+  //     been registered yet, which is the failure that would otherwise reload a
+  //     child out of a round.
+  if (GAME_ROUTES.has(path)) return false;
+  if (/^\/\d{5}$/.test(path)) return false;
+  if (/^\/game\d+$/i.test(path)) return false;
+
+  // Forms and in-flight work.
+  if (FORM_ROUTES.has(path)) return false;
+
+  // The student QR/login route runs a request.
+  if (path.startsWith('/p/')) return false;
+
+  // The login-only surface: NameGate renders here, so the page is not "browsing"
+  // in any useful sense until the visitor is signed in.
+  if (path === '/teacher-onboarding') return false;
+
+  // Everything else is free to reload.
+  return true;
 }
 
 // The pure rule behind the automatic update. Kept separate (and tested) so the
@@ -234,6 +283,11 @@ export function detectInstallDevice({
   let browserFamily = 'other';
   if (/SamsungBrowser\//.test(ua)) browserFamily = 'samsung';
   else if (kindle) browserFamily = 'silk';
+  // Brave BEFORE generic Chromium: its UA is a Chrome UA with "Brave" appended,
+  // and its install menu is its own. It also frequently hides
+  // beforeinstallprompt, so classifying it as plain Chromium used to hide the
+  // button entirely on a browser that installs perfectly well from its menu.
+  else if (/Brave/.test(ua)) browserFamily = 'brave';
   else if (/(Edg|EdgA|EdgiOS)\//.test(ua)) browserFamily = 'edge';
   else if (/(OPR|OPiOS|OPT)\//.test(ua)) browserFamily = 'opera';
   else if (/Firefox\/|FxiOS/.test(ua) && !/Seamonkey/.test(ua)) browserFamily = 'firefox';
@@ -292,29 +346,35 @@ export function isSamsungInternet({ userAgent = '' } = {}) {
   return /SamsungBrowser\//.test(userAgent);
 }
 
-// Whether the app can be installed on this device by ANY route.
+// Whether the install button should exist on this device AT ALL.
 //
-// This is the single gate that decides whether the install button exists AT ALL,
-// so it is the one place that must be right: a device that cannot install must
-// never see the affordance, because a button that leads nowhere is worse than no
-// button (the user hunts for a menu item that is not there).
+// IT DOES NOT DEPEND ON `beforeinstallprompt` HAVING FIRED. That used to be the
+// whole rule, and it was unreliable in exactly the way users reported:
+//   - the event is gated on Chrome's engagement heuristic, so a perfectly
+//     installable phone saw NO button at all until it had been used for a while;
+//   - Brave and other Chromium forks often never expose the API, so the button
+//     was hidden on browsers that CAN install perfectly well from their menu.
+// Both are "the affordance is missing where installing actually works", which is
+// worse than showing instructions: the reader gets no route at all.
 //
-// Takes the whole device classification so the rule lives here, testable, rather
-// than being spread across the caller:
+// So the question asked here is narrower and honest: "can this browser install a
+// web app by SOME route — ours or its own menu?" The prompt API only decides
+// whether the button is a ONE-TAP install or opens instructions (see
+// resolveInstallTarget), never whether the button exists.
+//
+// Takes the whole device classification so the rule lives here, testable:
 //   - iOS / iPadOS: only SAFARI can add to the Home Screen. Chrome, Firefox,
-//     Edge and Opera on iOS are WebKit shells with no such menu item, so they
-//     cannot install even though they are "iOS".
-//   - macOS Safari: no install API and no menu item for web apps.
+//     Edge and Opera there are WebKit shells with no such menu item.
+//   - macOS Safari: no install route for web apps.
 //   - Amazon Silk (Kindle Fire): cannot install a PWA at all.
-//   - everything else: depends on the browser actually exposing
-//     beforeinstallprompt (i.e. Chromium).
+//   - every other browser (Chrome, Edge, Brave, Samsung, Opera, Firefox on
+//     Android, Chromium forks): has a manual "Install / Add to Home screen".
 //
 // `ios` is kept as an optional override for callers/tests that only know the
 // platform, and is treated as "iOS Safari".
 export function computeInstallSupported({
   browserFamily,
   iOSBrowser = 'safari',
-  nativePromptSupported = false,
   ios = false,
 } = {}) {
   // Platform-only callers: "iOS" from an older source means iOS Safari.
@@ -323,7 +383,9 @@ export function computeInstallSupported({
   if (family === 'ios') return iOSBrowser === 'safari';
   if (family === 'safari-desktop') return false; // no install route on macOS
   if (family === 'silk') return false; // Kindle Fire cannot install PWAs
-  return Boolean(nativePromptSupported);
+  // Everything else can install from its own menu even if it never tells us via
+  // beforeinstallprompt. The prompt only upgrades the button to one tap.
+  return true;
 }
 
 // GPU families that cannot run the frosted-glass effect at a usable frame rate.
@@ -542,22 +604,48 @@ export const usePwaStore = create((set) => ({
   dismissOfflineReady: () => set({ offlineReady: false }),
 }));
 
+// Which form factors the install affordance is FOR.
+//
+// This product is used on shared school tablets and phones; installing it to a
+// home screen is the point. On a laptop or desktop it is not: the app is opened
+// from a bookmark, the browser's own install UI is a multi-step menu, and — as
+// reported — it is not even a one-tap install there, so the button can only ever
+// offer instructions for something nobody needs. Showing it on Windows/macOS was
+// noise on every lesson.
+//
+// `deviceKind` comes from detectInstallDevice(): phone | tablet | chromebook |
+// mac | windows | desktop.
+const TOUCH_DEVICE_KINDS = new Set(['phone', 'tablet']);
+
+export function isTouchDeviceKind(deviceKind) {
+  return TOUCH_DEVICE_KINDS.has(deviceKind);
+}
+
 // The pure decision behind the install affordance. Kept separate from the hook
 // so it can be unit-tested without a DOM (see pwa.test.js).
 //
-// Returns true when BOTH of these hold:
+// Returns true when ALL of these hold:
 //   - the app is not already installed,
+//   - this is a touch device (phone/tablet) — see TOUCH_DEVICE_KINDS,
 //   - the app can be installed here by SOME route (installSupported covers both
 //     the Chromium prompt and the iOS/iPadOS Share sheet).
 //
-// Readiness is deliberately NOT part of this decision. A supported browser with
+// Readiness is deliberately NOT part of this decision. A supported phone with
 // no deferred prompt still gets the button; it simply opens the matching manual
-// guide (native Chromium dialog, or the iOS/Firefox steps) instead of doing
-// nothing. This keeps the control meaningful on every device that can install,
-// rather than only on Chromium after its engagement heuristic has fired.
-export function shouldOfferInstall({ standalone, installedHint, installSupported }) {
+// guide instead of doing nothing. That keeps the control meaningful on every
+// device that can install, rather than only after Chrome's engagement heuristic
+// has fired.
+export function shouldOfferInstall({
+  standalone,
+  installedHint,
+  installSupported,
+  deviceKind = 'desktop',
+}) {
   // Already an installed app (or we recorded one on this device) → nothing.
   if (standalone || installedHint) return false;
+  // Desktop/Chromebook: never. Installing a home-screen app is not a
+  // desktop flow, and worse, it is not even one-tap there.
+  if (!isTouchDeviceKind(deviceKind)) return false;
   // Nothing installable here → nothing. Only reached when the platform provides
   // neither a native prompt nor a manual route we can point at.
   return Boolean(installSupported);
@@ -584,15 +672,22 @@ export function shouldShowUpdatePrompt({
 }
 
 // The single source of truth for whether the install button renders.
+//
+// `deviceKind` is READ HERE and passed through, because the touch-device rule
+// lives inside shouldOfferInstall — a caller that forgets it would silently fall
+// back to 'desktop' and hide the button everywhere, which is why this is the
+// only place that builds the decision.
 export function useInstallOffer() {
   const standalone = usePwaStore((s) => s.standalone);
   const installedHint = usePwaStore((s) => s.installedHint);
   const installSupported = usePwaStore((s) => s.installSupported);
+  const deviceKind = usePwaStore((s) => s.deviceKind);
 
   return shouldOfferInstall({
     standalone,
     installedHint,
     installSupported,
+    deviceKind,
   });
 }
 
@@ -677,6 +772,11 @@ export function resolveInstallTarget({
     if (touch) return 'edge-android';
     return deviceKind === 'mac' ? 'edge-mac' : 'edge-desktop';
   }
+  if (browserFamily === 'brave') {
+    // Brave's own menu: ⋮ → "Install app" / "Add to Home screen". Same steps on
+    // Android and desktop in recent builds.
+    return touch ? 'brave-android' : 'brave-desktop';
+  }
   if (browserFamily === 'opera') return 'chromium-desktop';
   if (browserFamily === 'chromium') {
     if (touch) return 'chromium-android';
@@ -728,7 +828,12 @@ let currentRoute =
 // One auto-reload per cooldown window; after that the toast takes over and the
 // user decides.
 const AUTO_UPDATE_KEY = 'ezw.pwa.auto-update-at';
-const AUTO_UPDATE_COOLDOWN_MS = 60 * 1000;
+// 20s, not 60s. The cooldown exists only to stop a reload LOOP (a deploy racing
+// a deploy). 60s also rate-limited the legitimate second update: a user browsing
+// through two pushes inside a minute would stay on the first build until they
+// happened to navigate again. 20s is comfortably longer than the ~1.2s a reload
+// takes, so a loop is still impossible while consecutive real updates land.
+const AUTO_UPDATE_COOLDOWN_MS = 20 * 1000;
 
 function autoUpdateCooling(now = Date.now()) {
   try {
@@ -835,10 +940,10 @@ export function autoUpdateIfSafe() {
 // update that arrived during a game apply the moment the child goes home,
 // instead of waiting for them to remember to refresh.
 // Minimum gap between navigation-triggered update checks. Without it, tapping
-// rapidly between the home grid and a game would fire a request on every hop;
-// with it, a navigation still turns "minutes of waiting" into "one navigation",
-// which is what matters.
-const NAV_CHECK_THROTTLE_MS = 30 * 1000;
+// rapidly between screens would fire a request on every hop. 10s rather than
+// 30s: a navigation is the highest-signal moment a deploy should be noticed, and
+// a conditional GET of a 2 KB file answered with 304 costs essentially nothing.
+const NAV_CHECK_THROTTLE_MS = 10 * 1000;
 let lastNavCheckAt = 0;
 
 export function noteRoute(pathname) {
@@ -851,6 +956,29 @@ export function noteRoute(pathname) {
     registrationRef?.update?.().catch(() => {});
   }
   autoUpdateIfSafe();
+}
+
+// The early capture script (public/install-prompt-capture.js) stashes the
+// BeforeInstallPromptEvent on `window.__ezwDeferredInstallPrompt` because it can
+// fire before this bundle has executed. Chrome fires it AT MOST ONCE per page
+// load, so losing it means no one-tap install for the whole session — which is
+// exactly the "works on some loads, not others" bug this closes.
+//
+// Idempotent: it runs at boot and again on the script's event, and adopting the
+// same event twice would only overwrite it with itself.
+const EARLY_PROMPT_KEY = '__ezwDeferredInstallPrompt';
+
+export function adoptEarlyInstallPrompt() {
+  if (typeof window === 'undefined') return false;
+  const event = window[EARLY_PROMPT_KEY];
+  if (!event) return false;
+  const state = usePwaStore.getState();
+  if (state.installEvent === event) return true;
+  // Having the prompt proves the app is not installed on this device; clear any
+  // stale stored hint so the button is allowed to render.
+  state.resetInstalled();
+  state.setInstallEvent(event);
+  return true;
 }
 
 // Register once per page load. Safe to call repeatedly.
@@ -884,7 +1012,6 @@ export function initPwa() {
     computeInstallSupported({
       browserFamily: device.browserFamily,
       iOSBrowser: device.iOSBrowser,
-      nativePromptSupported,
     })
   );
 
@@ -918,6 +1045,17 @@ export function initPwa() {
   }
 
   // --- install prompt (Chromium) -------------------------------------------
+  // Adopt a prompt the early capture script already caught. This MUST run
+  // before anything can render the install button, and it is the fix for the
+  // "sometimes it is one-tap, sometimes it is instructions" intermittency: the
+  // event fires at most once per load, and if the bundle was slow it fired
+  // before this module existed. See public/install-prompt-capture.js.
+  adoptEarlyInstallPrompt();
+
+  // A prompt caught AFTER boot (the slow-bundle case is handled above).
+  const onEarlyPrompt = () => adoptEarlyInstallPrompt();
+  window.addEventListener('ezw:installpromptready', onEarlyPrompt);
+
   window.addEventListener('beforeinstallprompt', (event) => {
     // Stop Chrome's mini-infobar so our own button is the only affordance.
     event.preventDefault();
@@ -928,6 +1066,12 @@ export function initPwa() {
   });
 
   window.addEventListener('appinstalled', () => {
+    usePwaStore.getState().setStandalone(true);
+    usePwaStore.getState().markInstalled();
+  });
+
+  // The capture script also reports an early `appinstalled`.
+  window.addEventListener('ezw:appinstalled', () => {
     usePwaStore.getState().setStandalone(true);
     usePwaStore.getState().markInstalled();
   });
@@ -965,18 +1109,30 @@ function scheduleWorkerRegistration() {
 }
 
 // A deploy landing while a tab is open does NOT surface itself: the browser
-// only checks for a new worker on a navigation by default. Since this project
-// deploys often, waiting for the browser's own check would mean an open tab
-// quietly plays yesterday's build for hours — the "the update prompt only shows
-// if I refresh" symptom. So we poll registration.update() ourselves.
+// only checks for a new worker on a navigation by default. An INSTALLED PWA on
+// a tablet is often left open all day and may never navigate at all, so waiting
+// for the browser's own check means it plays yesterday's build until the app is
+// killed — the "installed app never updates" symptom.
 //
-// Five minutes, not fifteen. The check is a conditional GET of the ~1–2 KB
-// sw.js while the tab is visible, which is negligible even on a school network,
-// and the previous fifteen-minute interval is exactly what made an update feel
-// like it never arrived: a child's whole session can be shorter than the gap
-// between checks. Every React Router navigation also triggers a check (see
-// noteRoute), so in practice an actively-used tab learns within one navigation.
-const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+// So we poll registration.update() ourselves. The cost is a conditional GET of
+// the ~2 KB sw.js, answered 304 when nothing changed, so a short interval is
+// cheap even on school Wi-Fi:
+//
+//   60 s while the app is VISIBLE and the user has been active recently,
+//   5 min when the app is visible but idle,
+//   plus one immediately on every visibility/focus return and every navigation.
+//
+// The previous single 5-minute gap was the reliability ceiling: half of all
+// updates took over 2.5 minutes to be noticed, and a child's session can be
+// shorter than that. There is no busy-loop risk because:
+//   - a check only runs while the document is visible,
+//   - a check is skipped while another is in flight (see checkForUpdate),
+//   - the apply step is separately rate-limited (AUTO_UPDATE_COOLDOWN_MS).
+const ACTIVE_CHECK_INTERVAL_MS = 60 * 1000; // 1 minute
+const IDLE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+// No input for this long counts as idle; the fast poll only needs to run while
+// somebody is actually looking at and using the app.
+const ACTIVITY_WINDOW_MS = 2 * 60 * 1000; // 2 minutes
 
 async function registerWorker() {
   try {
@@ -986,10 +1142,105 @@ async function registerWorker() {
     let registration = null;
     let visibilityListenerAdded = false;
 
+    // Last time the user actually touched the page. Drives the fast/slow poll:
+    // a minute-by-minute check is only worth its request while someone is using
+    // the app, but a tab left visible and idle still gets checked every 5 min so
+    // it cannot sit on a stale build indefinitely.
+    let lastActivityAt = Date.now();
+    const markActive = () => {
+      lastActivityAt = Date.now();
+    };
+
+    // A check must never overlap itself. `registration.update()` rejects or
+    // throws when called during an in-flight check on some browsers, and a
+    // pile-up of those would look like "updates never arrive".
+    let checking = false;
     const checkForUpdate = () => {
-      // update() throws if called while a check is already in flight on some
-      // browsers; a failed check is harmless (the next tick retries).
-      registration?.update?.().catch(() => {});
+      if (!registration || checking) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return; // a hidden app does not need to poll
+      }
+      checking = true;
+      Promise.resolve()
+        .then(() => registration.update())
+        .catch(() => {
+          /* offline / throttled / already checking: the next tick retries */
+        })
+        .then(() => {
+          checking = false;
+        });
+    };
+
+    // --- SERVER BUILD-ID PROBE -------------------------------------------
+    // The service worker is the component that can go stale, so asking it
+    // "is there an update?" can only ever answer "maybe". This fetches
+    // /version.json straight from the network and compares it with the id this
+    // page loaded. It matches no Workbox route and is served `no-store`, so it
+    // is an AUTHORITATIVE answer to "is a different build live right now?".
+    //
+    // It is the backstop that still works when the SW never notices, the
+    // registration was wedged, an installed app never navigates, or the
+    // browser's own update check is throttled.
+    // The id THIS bundle was compiled with (see vite.config.js `define`).
+    //
+    // It must be the compiled-in value, NOT whatever the server happens to
+    // return: a stale page reading the new id would adopt it as "my build" and
+    // the mismatch would never be seen. Comparing compiled-in vs served is what
+    // makes this an authoritative check.
+    const MY_BUILD_ID = String(
+      typeof __EZW_BUILD_ID__ === 'undefined' ? '' : __EZW_BUILD_ID__
+    );
+    // Only one "a new build is live" decision per page load; after the reload
+    // it is a fresh page anyway.
+    let serverUpdateSeen = false;
+
+    const checkServerVersion = () => {
+      if (typeof fetch !== 'function') return Promise.resolve();
+      if (!MY_BUILD_ID) return Promise.resolve(); // dev build, nothing to compare
+      if (serverUpdateSeen) return Promise.resolve();
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState !== 'visible'
+      ) {
+        return Promise.resolve(); // never poll while backgrounded
+      }
+      return fetch('/version.json', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const servedId = data && String(data.id || '');
+          if (!servedId) return;
+          if (servedId === MY_BUILD_ID) return; // this page is current
+          // A DIFFERENT build is live. Record it and take the reload through the
+          // normal guard, so a child mid-game still finishes the round first.
+          serverUpdateSeen = true;
+          usePwaStore.getState().setNeedRefresh(true);
+          autoUpdateIfSafe();
+        })
+        .catch(() => {
+          /* offline, cold backend or blocked: the SW check still runs */
+        });
+    };
+
+    // Adaptive poll. A single interval would either hammer a hidden/idle app or
+    // be too slow while someone is browsing, so the cadence is recomputed from
+    // visibility + recent activity.
+    const pollDelay = () => {
+      const idleFor = Date.now() - lastActivityAt;
+      return idleFor < ACTIVITY_WINDOW_MS
+        ? ACTIVE_CHECK_INTERVAL_MS
+        : IDLE_CHECK_INTERVAL_MS;
+    };
+    const scheduleNextPoll = () => {
+      if (updateTimer) clearTimeout(updateTimer);
+      updateTimer = setTimeout(() => {
+        // Both signals every tick: the SW (its own update path) and the server
+        // build id (authoritative, bypasses the SW entirely).
+        checkForUpdate();
+        checkServerVersion();
+        // Whatever either found, honour it at the same moment.
+        autoUpdateIfSafe();
+        scheduleNextPoll();
+      }, pollDelay());
     };
 
     // We register from here, not from a plugin-injected script
@@ -1002,44 +1253,60 @@ async function registerWorker() {
         registrationRef = reg;
         if (!reg) return;
 
-        if (updateTimer) clearInterval(updateTimer);
-        updateTimer = setInterval(() => {
-          // Hidden tab only — see the comment above.
-          if (document.visibilityState === 'visible') checkForUpdate();
-        }, UPDATE_CHECK_INTERVAL_MS);
+        // Start the adaptive poll. This is what makes an INSTALLED app update:
+        // it may never navigate, so a navigation-triggered check alone leaves it
+        // on a stale build indefinitely.
+        markActive();
+        checkServerVersion();
+        scheduleNextPoll();
 
-        // Registering is itself the first chance to notice an update. A tab
+        // Registering is itself the first chance to notice an update. An app
         // opened after a deploy, or one whose worker was promoted by another
-        // tab, only discovers the waiting worker here — this is the case the
-        // old code missed entirely, which is why the prompt sometimes never
-        // appeared at all. Try to apply it now if this route allows it.
+        // tab, only discovers the waiting worker here. Check immediately rather
+        // than waiting for the first poll: on an installed app this is the
+        // moment it was launched, which is exactly when an update is cheapest
+        // to apply.
+        checkForUpdate();
         autoUpdateIfSafe();
 
-        // Returning to the tab is the natural moment to check, and it is the
-        // case the interval alone would miss (a tab left open and then
-        // reopened). Cheap: registration.update() is a conditional GET of a
-        // tiny file.
+        // Returning to the app is the single best moment to check — an
+        // installed app is backgrounded and resumed constantly. Cheap: it is a
+        // conditional GET of a tiny file.
         //
         // Guarded: onRegisteredSW is called once per registerSW() today, but
-        // this listener is added to `document` and would stack duplicates if
-        // the callback ever fired twice. The flag makes that impossible.
+        // these listeners are added to `document`/`window` and would stack
+        // duplicates if the callback ever fired twice. The flag prevents that.
         if (!visibilityListenerAdded) {
           visibilityListenerAdded = true;
           const onVisible = () => {
             if (document.visibilityState !== 'visible') return;
+            markActive();
             checkForUpdate();
-            // Coming back to the tab is also the right moment to stop hiding a
-            // snoozed prompt: the user's attention is here now, and an update
-            // they dismissed an hour ago is still waiting.
+            // The authoritative check too: resuming an installed app is the
+            // most common way a deploy is discovered.
+            checkServerVersion();
+            // Coming back is also the right moment to stop hiding a snoozed
+            // prompt: the user's attention is here now, and an update they
+            // dismissed an hour ago is still waiting.
             usePwaStore.getState().clearRefreshSnooze();
-            // And, if this is a free-to-reload route, apply it silently rather
-            // than making someone tap a button on the home screen.
+            // And, on a free-to-reload route, apply it silently rather than
+            // making someone tap a button.
             autoUpdateIfSafe();
           };
           document.addEventListener('visibilitychange', onVisible);
           // `focus` as well: a window that was only partially covered never
           // became hidden, so visibilitychange would not fire.
           window.addEventListener('focus', onVisible);
+
+          // Activity tracking for the fast poll. Passive + capture so it can
+          // never interfere with scrolling or a game's own input handling.
+          const passive = { passive: true, capture: true };
+          window.addEventListener('pointerdown', markActive, passive);
+          window.addEventListener('keydown', markActive, passive);
+          window.addEventListener('touchstart', markActive, passive);
+          window.addEventListener('wheel', markActive, passive);
+          // Scrolling (not just tapping) also counts as browsing.
+          document.addEventListener('scroll', markActive, passive);
         }
       },
 
@@ -1402,6 +1669,29 @@ export const INSTALL_GUIDES = {
       'Click “Install”.',
     ],
     note: 'The app then opens from the Start menu.',
+  },
+
+  // --- Brave ---------------------------------------------------------------
+  // Its UA is a Chrome UA, but its menu and its install behaviour are its own,
+  // and it frequently never fires beforeinstallprompt. Naming Brave's menu is
+  // what makes the fallback usable instead of pointing at Chrome's wording.
+  'brave-android': {
+    title: 'Install on Android (Brave)',
+    look: 'the ⋮ menu at the bottom right of Brave',
+    steps: [
+      'Tap ⋮, then tap “Install app” (or “Add to Home screen”).',
+      'Tap “Install” to confirm.',
+    ],
+    note: 'Brave shields can block the install prompt — if nothing happens, open Brave’s menu and install from there.',
+  },
+  'brave-desktop': {
+    title: 'Install on a computer (Brave)',
+    look: 'the ⋮ menu at the top right, next to the address bar',
+    steps: [
+      'Click ⋮, then choose “Install page as app…” .',
+      'Click “Install”.',
+    ],
+    note: 'Brave may not show the install icon in the address bar; the menu always has it.',
   },
 
   // --- Samsung Internet ----------------------------------------------------

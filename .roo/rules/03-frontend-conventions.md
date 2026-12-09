@@ -23,6 +23,12 @@
 - Public routes: add to `INDEXABLE_ROUTES` in `src/seo/seo.jsx` AND `public/sitemap.xml`, or they are `noindex`.
 - Content-heavy pages keep copy/imagery in a content file. NEVER rename `teacherOnboardingContent.js` to `teacherOnboarding.js` (case-only clash with the component breaks imports on Windows/macOS).
 
+## PWA update pipeline
+- `__EZW_BUILD_ID__` MUST stay declared as a `readonly` global in `eslint.config.js`, and must stay injected by `define` in `vite.config.js`. Same value is written to `dist/version.json`. Remove the eslint global and lint fails — that is the intended tripwire, not a lint bug to silence.
+- The build-id probe compares the id the bundle was **compiled with** against `/version.json`, never the server's id against itself. Adopting the served id as "my build" makes a stale page mistake the new build for its own and the mismatch is never seen. `/version.json` and `/boot.js` must stay `no-store` in `public/_headers`.
+- `isAutoUpdateRoute` is an EXCLUSION rule: games (registry list + the 5-digit route shape + `/gameN`), `FORM_ROUTES`, and `/p/*` may never auto-reload; every other route is browsing and may. Do not turn it back into an allow-list — a single-entry allow-list is what left browsing users unable to receive updates.
+- Updates are never verified from this environment (no deploy access). Verify by executing the exported logic (`isAutoUpdateRoute`, `shouldAutoApplyUpdate`) and inspecting the built artefacts: `dist/version.json` id matching the bundle, `no-store` headers, and the 6-entry precache.
+
 ## Quality gates
 - Vitest tests pure logic only (round generators, `mergeRows`, `nextScheduledGame`, `formatUnlockCountdown`, device fingerprint). No DOM/E2E suite.
 - CI runs `npm ci` -> `npm audit --audit-level=high` -> lint -> test -> build; all must pass. Fix audit failures with `npm audit fix` (lockfile only). NEVER lower the audit level or add `|| true`: the auth credential lives in localStorage, so a vulnerable dependency is an exfiltration path.

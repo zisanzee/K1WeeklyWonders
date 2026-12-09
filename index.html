@@ -126,6 +126,18 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
 
+    <!-- boot.js — the first JavaScript on the page. Two jobs, both time-critical:
+         1. a ONE-TIME full cache reset for this release (see the flag inside),
+            so nobody is stuck on a broken cached build and has to clear site
+            data by hand;
+         2. capturing `beforeinstallprompt`, which fires at most once and can
+            fire before the app bundle has run.
+         Synchronous (no defer/async) and at the END of <head>: it must run
+         before the bundle and before any storage read, but must not sit in
+         front of the stylesheet/font requests. Same-origin file rather than
+         inline because the CSP is `script-src 'self'` with no 'unsafe-inline'. -->
+    <script src="/boot.js"></script>
+
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="EZ Wonders" />
     <meta property="og:locale" content="en_SG" />
