@@ -22,9 +22,37 @@ import WeeklyGoals from "@/pages/WeeklyGoals";
 import { LOGO_URL } from "@/ui/brand";
 import PublicLanding from "@/pages/PublicLanding";
 import FeedbackButton from "@/ui/FeedbackButton";
-import { useInstallOffer, useLowPower } from "@/pwa/pwa";
+import { useInstallOffer, useLowPower, getBuildId } from "@/pwa/pwa";
 import ContactStrip from "@/ui/ContactStrip";
 import WinterSnow from "@/ui/WinterSnow";
+
+// ---------------------------------------------------------------------------
+// Build stamp
+// ---------------------------------------------------------------------------
+// Small, low-contrast build id at the very end of the page. Two reasons it
+// exists: a teacher can read it out when reporting a problem, and it is the same
+// value the update probe compares against /version.json.
+//
+// Renders NOTHING when there is no id — that is the dev/test case, where Vite
+// does not inject one — so the footer never shows an empty label.
+//
+// Deliberately a separate component so the rest of the page does not re-render
+// if this ever needs state, and so the id is read once rather than on every
+// render of a very large component.
+const VersionStamp = memo(function VersionStamp() {
+  const buildId = getBuildId();
+  if (!buildId) return null;
+  return (
+    <p
+      className="mt-2 text-[10px] sm:text-[11px] font-semibold tracking-wide"
+      style={{ color: TEXT_SOFT, opacity: 0.6 }}
+      // The full value in a title so it is still readable on a narrow phone.
+      title={`Build ${buildId}`}
+    >
+      v. {buildId}
+    </p>
+  );
+});
 
 // ---------------------------------------------------------------------------
 // Design tokens
@@ -2466,6 +2494,15 @@ function BetaHomeContent() {
           <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm md:text-base font-semibold" style={{ color: TEXT_SOFT }}>
             A collaborative numeracy project for joyful early learning
           </p>
+
+          {/* Build id. Small and low-contrast on purpose — it is a diagnostic,
+              not branding. Its value is what lets a teacher read a number out
+              when reporting a problem, and it is what the update probe compares
+              against /version.json. It changes automatically on every deploy
+              (git sha + build time, see vite.config.js), so it must never be
+              hand-maintained. Rendered only when a build id exists, which is
+              not the case in dev. */}
+          <VersionStamp />
 
           <ContactStrip heading="Reach out to us" className="mt-4 sm:mt-5" />
           {/* Footer flourish, in the winter family: pine, snowflake, crystal. */}

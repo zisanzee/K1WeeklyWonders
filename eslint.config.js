@@ -42,6 +42,16 @@ export default defineConfig([
     },
   },
   {
+    // Build/config files run in Node, not the browser: they use `process.env`,
+    // `node:fs`, `node:child_process`, etc. Without node globals here, the
+    // build-id logic in vite.config.js (git sha + build time) fails lint with
+    // "'process' is not defined".
+    files: ['vite.config.js', 'vitest.config.js', 'eslint.config.js', 'tools/**/*.{js,mjs}'],
+    languageOptions: {
+      globals: { ...globals.node },
+    },
+  },
+  {
     // Fast Refresh can only preserve state for a module whose exports are ALL
     // components. These two legitimately break that rule and cannot be split
     // without hurting the app's structure:

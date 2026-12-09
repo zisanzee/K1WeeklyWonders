@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import { fileURLToPath, URL } from "node:url";
 import { writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
@@ -67,6 +68,53 @@ import { VitePWA } from "vite-plugin-pwa";
 //
 // It is tiny, and `/version.json` is served `no-store` (see public/_headers) so
 // neither the browser nor any intermediary can pin it.
+// A build id that changes AUTOMATICALLY on every deploy — there is nothing to
+// bump by hand. `vite build` runs on every push to GitHub (Netlify), so this is
+// evaluated at the start of each of those builds.
+//
+// FORMAT:  <short git sha>-<compact UTC build time>
+//   e.g.  c6629a1-20261209T0803
+//
+//   - the git sha makes it traceable to a commit — you can go from the number
+//     shown on the homepage straight to the code that produced it;
+//   - the UTC timestamp makes it UNIQUE even when two deploys come from the same
+//     commit (a manual redeploy, or a retried build), which the update probe
+//     needs: two deploys sharing an id would look like "no update";
+//   - it is short enough to show in the footer without wrapping.
+//
+// Both halves are best-effort. Vercel/Netlify both expose the commit; git is
+// tried directly for local builds; if neither is available it falls back to the
+// timestamp alone rather than failing the build.
+function shortSha() {
+  const fromHost =
+    process.env.COMMIT_REF || // Netlify
+    process.env.GITHUB_SHA || // GitHub Actions
+    process.env.CI_COMMIT_SHA || // GitLab
+    process.env.VERCEL_GIT_COMMIT_SHA || // Vercel
+    '';
+  if (fromHost) return fromHost.slice(0, 7);
+  try {
+    return execFileSync('git', ['rev-parse', '--short=7', 'HEAD'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
+function compactUtc(date = new Date()) {
+  // 2026-12-09T08:03:41.123Z -> 20261209T080341  (seconds included)
+  //
+  // SECONDS MATTER. With minute granularity, two builds from the same commit
+  // inside the same minute (a retried or manually re-triggered deploy) produced
+  // the SAME id — and the update probe treats "same id" as "nothing changed", so
+  // that deploy would never reach anyone. Seconds make a collision require two
+  // builds in the same second, which cannot happen sequentially.
+  return date.toISOString().replace(/[-:]/g, '').slice(0, 15);
+}
+
 // ONE id, computed once at config load, used BOTH as a compile-time constant in
 // the bundle and as the contents of dist/version.json. They MUST be the same
 // value: the running page compares the id it was BUILT with against the id the
@@ -75,7 +123,10 @@ import { VitePWA } from "vite-plugin-pwa";
 // If the id were only written to the file, a stale page would read the new id on
 // its first probe and mistake it for its own build — the mismatch would never be
 // detected. That is why it is injected into the bundle rather than discovered.
-const BUILD_ID = String(Date.now());
+const BUILD_TIME = new Date();
+const BUILD_STAMP = compactUtc(BUILD_TIME);
+const BUILD_SHA = shortSha();
+const BUILD_ID = BUILD_SHA ? `${BUILD_SHA}-${BUILD_STAMP}` : BUILD_STAMP;
 
 function buildVersionFile() {
   return {
@@ -85,7 +136,16 @@ function buildVersionFile() {
     closeBundle() {
       const target = fileURLToPath(new URL('./dist/version.json', import.meta.url));
       try {
-        writeFileSync(target, JSON.stringify({ id: BUILD_ID }), 'utf8');
+        writeFileSync(
+          target,
+          JSON.stringify({
+            id: BUILD_ID,
+            // Extra fields are purely informational; the probe only reads `id`.
+            commit: BUILD_SHA || null,
+            builtAt: BUILD_TIME.toISOString(),
+          }),
+          'utf8'
+        );
       } catch {
         // Never fail a deploy over a diagnostic file.
       }

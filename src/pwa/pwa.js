@@ -981,6 +981,24 @@ export function adoptEarlyInstallPrompt() {
   return true;
 }
 
+// The id this bundle was built with, injected by Vite (`define` in
+// vite.config.js). Format: `<short git sha>-<compact UTC build time>`, e.g.
+// `d69939e-20261209T0801`, and it changes on every deploy with nothing to bump
+// by hand. Exposed so the homepage footer can show it — which is what lets a
+// teacher read the number out when reporting a problem.
+//
+// Guarded with `typeof` because it is genuinely undefined in dev/test (Vite
+// only substitutes it during a build).
+export function getBuildId() {
+  try {
+    return typeof __EZW_BUILD_ID__ === 'undefined'
+      ? ''
+      : String(__EZW_BUILD_ID__);
+  } catch {
+    return '';
+  }
+}
+
 // Register once per page load. Safe to call repeatedly.
 let initialised = false;
 
@@ -1187,9 +1205,7 @@ async function registerWorker() {
     // return: a stale page reading the new id would adopt it as "my build" and
     // the mismatch would never be seen. Comparing compiled-in vs served is what
     // makes this an authoritative check.
-    const MY_BUILD_ID = String(
-      typeof __EZW_BUILD_ID__ === 'undefined' ? '' : __EZW_BUILD_ID__
-    );
+    const MY_BUILD_ID = getBuildId();
     // Only one "a new build is live" decision per page load; after the reload
     // it is a fresh page anyway.
     let serverUpdateSeen = false;
