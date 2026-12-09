@@ -1016,6 +1016,37 @@ export function getBuildVersion() {
   }
 }
 
+// A one-line diagnostic string covering every install signal the page can see.
+//
+// WHY IT EXISTS: "it shows instructions instead of one-tap install" can be caused
+// by half a dozen different gates — an unsupported browser, a missing prompt
+// event, an engagement heuristic, or Chrome refusing the app as installable — and
+// they all look identical in the UI. These values come from the browser itself,
+// so a teacher (or we) can tell which gate is closed instead of guessing. It is
+// surfaced in the homepage footer's `title` and logged once at boot.
+export function installDiagnostics() {
+  const state = usePwaStore.getState();
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent || '';
+  const visible = (q) => {
+    try {
+      return typeof window !== 'undefined' && window.matchMedia(q).matches;
+    } catch {
+      return null;
+    }
+  };
+  return [
+    `version=${getBuildVersion() || '?'}`,
+    `id=${getBuildId() || '?'}`,
+    `browser=${state.browserFamily}/${state.deviceKind}`,
+    `display=${state.standalone ? 'standalone' : 'browser'}`,
+    `promptApi=${state.nativePromptSupported ? 'yes' : 'no'}`,
+    `promptCaptured=${state.installEvent ? 'yes' : 'no'}`,
+    `installSupported=${state.installSupported ? 'yes' : 'no'}`,
+    `standalone_mq=${visible('(display-mode: standalone)')}`,
+    `ua=${ua.slice(0, 90)}`,
+  ].join(' | ');
+}
+
 // Register once per page load. Safe to call repeatedly.
 let initialised = false;
 

@@ -18,6 +18,22 @@
       "purpose": "maskable"
     }
   ],
+  "screenshots": [
+    {
+      "src": "/og-image.png",
+      "sizes": "1200x630",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "EZ Wonders — numeracy games for kindergarten"
+    },
+    {
+      "src": "/android-chrome-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "EZ Wonders app icon"
+    }
+  ],
   "theme_color": "#3fb6ea",
   "background_color": "#3fb6ea",
   "display": "standalone",

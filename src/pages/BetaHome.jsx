@@ -27,6 +27,7 @@ import {
   useLowPower,
   getBuildId,
   getBuildVersion,
+  installDiagnostics,
 } from "@/pwa/pwa";
 import ContactStrip from "@/ui/ContactStrip";
 import WinterSnow from "@/ui/WinterSnow";
@@ -58,8 +59,11 @@ const VersionStamp = memo(function VersionStamp() {
     <p
       className="mt-2 text-[10px] sm:text-[11px] font-semibold tracking-wide"
       style={{ color: TEXT_SOFT, opacity: 0.6 }}
-      // Exact deploy, for diagnosing a specific build.
+      // Long-press (Android) / hover reveals the exact build plus every install
+      // signal the browser reports, so "why does it show instructions instead of
+      // one-tap install?" can be answered from the device itself.
       title={buildId ? `Build ${buildId}` : undefined}
+      data-install-diagnostics={installDiagnostics()}
     >
       v. {label}
     </p>
