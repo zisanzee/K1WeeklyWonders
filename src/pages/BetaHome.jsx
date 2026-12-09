@@ -14,6 +14,7 @@ import {
   isGameUnlockedNow,
 } from "@/games/gameAccess";
 import { prefetchUnlockedGames } from "@/games/registry";
+import { gameTrophyPoints } from "@/games/trophyPoints";
 import { fetchSummary, fetchLeaderboard } from "@/api/logPlaySession";
 import { confirmDialog } from "@/ui/confirmDialog";
 import BrandLoader from "@/ui/BrandLoader";
@@ -543,7 +544,7 @@ function Sparkle({ delay = 0, className }) {
 }
 
 // ---------------------------------------------------------------------------
-// ProgressBadge — colourful pills with vector icons
+// ProgressBadge — the child's streak and mistake record for one game
 // ---------------------------------------------------------------------------
 // The badge reads a summary ROW, whose fields are `bestStreak`, `bestStars`
 // and `avgMistakes` — not `stars`/`peakStreak`.
@@ -552,7 +553,14 @@ function Sparkle({ delay = 0, className }) {
 // which the summary endpoint returns, so both fell through to 0 and the
 // `!stars && !streak` guard below returned null every time. The badge never
 // rendered for anyone.
-function ProgressBadge({ progress }) {
+//
+// LAYOUT: renders pills ONLY — it deliberately owns no margin and no
+// positioning. The CARD places it, as an absolute overlay (see GameCard). It
+// used to sit in normal flow, which meant a child who had played a game made
+// that one card taller than its neighbours and the whole grid staggered. An
+// overlay keeps every card exactly the same size whether the badges are there
+// or not, which is what "the cards stay the same, just badges appear" means.
+function ProgressBadge({ progress, className = "" }) {
   if (!progress) return null;
   // Rounded for display: this is the per-play average, so it's fractional.
   const wrong = Math.round(progress.avgMistakes ?? 0);
@@ -562,13 +570,17 @@ function ProgressBadge({ progress }) {
   if (!streak && !progress.timesPlayed) return null;
 
   return (
-    <div className="mt-2 sm:mt-3 flex items-center justify-center gap-1.5 sm:gap-2 flex-wrap">
+    // ONE ROW, right-aligned, placed by the card. A column of two pills pushed
+    // down into the card's title on a narrow card; a row stays in the top band
+    // underneath the number badge, where nothing else is drawn.
+    <div className={cn("pointer-events-none flex flex-row items-center justify-end gap-1", className)}>
       {streak > 0 && (
         <motion.span
           initial={{ scale: 0 }}
           animate={{ scale: 1 }}
           transition={{ type: "spring", stiffness: 400, damping: 15 }}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 sm:px-3 sm:py-1 text-[11px] sm:text-xs font-black text-white shadow-md sm:shadow-lg ring-2 ring-white/50"
+          title={`Best streak: ${streak}`}
+          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-xs font-black text-white shadow-md ring-2 ring-white/60"
           style={{
             fontFamily: FONT,
             background: "linear-gradient(135deg, #ff9ecb 0%, #ff4fa3 50%, #d6127a 100%)",
@@ -583,7 +595,8 @@ function ProgressBadge({ progress }) {
           initial={{ scale: 0 }}
           animate={{ scale: 1 }}
           transition={{ type: "spring", stiffness: 400, damping: 15, delay: 0.1 }}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 sm:px-3 sm:py-1 text-[11px] sm:text-xs font-black text-white shadow-md sm:shadow-lg ring-2 ring-white/50"
+          title={`${wrong} wrong per play on average`}
+          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 sm:px-2.5 sm:py-1 text-[10px] sm:text-xs font-black text-white shadow-md ring-2 ring-white/60"
           style={{
             fontFamily: FONT,
             background: "linear-gradient(135deg, #c4b5fd 0%, #8b5cf6 50%, #6d28d9 100%)",
@@ -593,6 +606,68 @@ function ProgressBadge({ progress }) {
         </motion.span>
       )}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// PointsBadge / MissionBonusBadge — what playing THIS game is worth
+// ---------------------------------------------------------------------------
+// Trophies are a LEADERBOARD currency only; they never change the stats a
+// teacher reads (see src/games/trophyPoints.js). The child is told the stake
+// before they tap Play, which is the whole point: a featured game pays more and
+// that should be visible, not buried in a rules page.
+//
+// TWO separate components, placed in two different corners of the card, and
+// both absolute overlays so neither can change a card's size:
+//   • PointsBadge       top-left, under the FEATURED pill — "+4" for one play.
+//   • MissionBonusBadge bottom-left — the one-off +5 mission offer, which is a
+//     standing offer ("play 4 different games this week") and not a property of
+//     this particular game, so it is the same on every card.
+//
+// Deliberately kept apart: stacking three pills in one column pushed past the
+// icon stage into the title on a narrow card. Two corners keeps every card
+// identical and the badge row legible at 3-across on a school tablet.
+
+// The gold pill. A gloss sweep is CSS-only (compositor thread, one element per
+// card) rather than a Framer loop, which would tick the main thread for as long
+// as the page is open.
+function PointsBadge({ points }) {
+  return (
+    <span
+      title={`Earn ${points} trophies for every completed play`}
+      className="relative inline-flex items-center gap-1 overflow-hidden rounded-full py-0.5 pl-1 pr-2 text-[10px] font-black text-amber-950 shadow-md ring-1 ring-white/85 sm:py-1 sm:pl-1.5 sm:pr-2.5 sm:text-xs sm:ring-2"
+      style={{
+        fontFamily: FONT,
+        background: "linear-gradient(135deg, #fef3c7 0%, #fcd34d 42%, #f59e0b 100%)",
+        boxShadow: "0 4px 10px -3px rgba(120,53,15,0.45), inset 0 1px 0 rgba(255,255,255,0.85)",
+      }}
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 -left-1/3 w-1/3 skew-x-[-18deg] bg-white/55"
+        style={{ animation: "bh-shine 4.5s ease-in-out infinite" }}
+      />
+      <span className="relative flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white/75 text-amber-700 sm:h-4 sm:w-4">
+        <Icon name="trophy" size="0.72em" />
+      </span>
+      <span className="relative tracking-tight">+{points}</span>
+    </span>
+  );
+}
+
+function MissionBonusBadge() {
+  return (
+    <span
+      title="Complete the weekly mission — play 4 different games — for 5 extra trophies"
+      className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-black text-white shadow-sm ring-1 ring-white/70 sm:px-2 sm:text-[10px]"
+      style={{
+        fontFamily: FONT,
+        background: "linear-gradient(135deg, #f0abfc 0%, #a855f7 55%, #7c3aed 100%)",
+      }}
+    >
+      <Icon name="sparkle" size="0.62em" className="text-fuchsia-100" />
+      MISSION +5
+    </span>
   );
 }
 
@@ -1029,6 +1104,11 @@ const GameCard = memo(motion.create(function GameCard({
 }) {
   const isOpen = isTeacher || game.unlocked;
   const displayNumber = game.displayNumber ?? "";
+  // Leaderboard value of one completed play here: featured 4, main 3,
+  // previous 2 (see src/games/trophyPoints.js). Shown on the card so the child
+  // knows the stake before tapping, and derived from the SAME row the badge and
+  // the server read.
+  const trophyPoints = gameTrophyPoints(game);
   const gradient = isOpen
     ? game.cardGradient || CARD_GRADIENTS[index % CARD_GRADIENTS.length]
     : LOCKED_GRADIENT;
@@ -1146,41 +1226,61 @@ const GameCard = memo(motion.create(function GameCard({
           </div>
         )}
 
-        {/* Featured badge — simple pill, not a hanging banner */}
-        {isFeatured && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.7, y: -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            transition={{ type: "spring", stiffness: 320, damping: 18 }}
-            className="absolute top-3 left-3 sm:top-4 sm:left-4 z-10"
-          >
-            <div className="relative">
-              <div
-                className="absolute -inset-1 -z-10 rounded-full opacity-70"
-                style={{ background: "radial-gradient(circle, rgba(103,232,249,0.5) 0%, transparent 72%)" }}
-              />
-              <div
-                className="relative flex items-center gap-1 rounded-full px-2.5 py-1 sm:px-3 sm:py-1 text-[9px] sm:text-xs font-black tracking-wide text-indigo-950 ring-1 ring-white/80 shadow-md"
-                style={{
-                  fontFamily: FONT,
-                  background: "linear-gradient(135deg, #a5f3fc 0%, #c4b5fd 100%)",
-                }}
-              >
-                <Icon name="star" size="0.8em" className="text-fuchsia-500" />
-                FEATURED
+        {/* LEFT COLUMN — featured pill, then the per-play trophy stake.
+            One absolutely-positioned stack so neither item can change the
+            card's height: the card's own content (icon, title, subtitle, Play)
+            is untouched and every card in the grid stays identical whether or
+            not it carries badges. This is the "cards stay the same, just
+            badges appear" rule. */}
+        <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-1.5 sm:left-4 sm:top-4">
+          {isFeatured && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.7, y: -8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              transition={{ type: "spring", stiffness: 320, damping: 18 }}
+            >
+              <div className="relative">
+                <div
+                  className="absolute -inset-1 -z-10 rounded-full opacity-70"
+                  style={{ background: "radial-gradient(circle, rgba(103,232,249,0.5) 0%, transparent 72%)" }}
+                />
+                <div
+                  className="relative flex items-center gap-1 rounded-full px-2.5 py-1 sm:px-3 sm:py-1 text-[9px] sm:text-xs font-black tracking-wide text-indigo-950 ring-1 ring-white/80 shadow-md"
+                  style={{
+                    fontFamily: FONT,
+                    background: "linear-gradient(135deg, #a5f3fc 0%, #c4b5fd 100%)",
+                  }}
+                >
+                  <Icon name="star" size="0.8em" className="text-fuchsia-500" />
+                  FEATURED
+                </div>
               </div>
-            </div>
-          </motion.div>
+            </motion.div>
+          )}
+          {isOpen && <PointsBadge points={trophyPoints} />}
+          {/* The standing mission offer. Third in the SAME column rather than
+              a bottom corner: the card's bottom edge is the centred Play
+              button, and a pill there landed on top of it on a narrow card.
+              The icon stage below is 64px tall on mobile, so three compact
+              pills clear it. */}
+          {isOpen && <MissionBonusBadge />}
+        </div>
+
+        {/* The child's own record for this game — an overlay under the number
+            badge. It used to sit in the card's flow, so a played game was
+            taller than an unplayed one and the grid rows staggered. */}
+        {isOpen && (
+          <div className="absolute right-3 top-[3.25rem] z-10 sm:right-4 sm:top-[4.5rem]">
+            <ProgressBadge progress={progress} />
+          </div>
         )}
 
-        {/* Sparkles */}
+
+        {/* Sparkle. Only the lower-right one now: the upper-left corner belongs
+            to the badge column, and two decorations in one corner reads as a
+            bug rather than as sparkle. */}
         {isOpen && (
-          <>
-            {!isFeatured && (
-              <Sparkle delay={index * 0.15} className="absolute top-3 left-3 sm:top-4 sm:left-4 h-3 w-3 sm:h-3.5 sm:w-3.5 z-10" />
-            )}
-            <Sparkle delay={0.4 + index * 0.1} className="absolute bottom-20 sm:bottom-24 right-3 sm:right-4 h-2.5 w-2.5 sm:h-3 sm:w-3 z-10" />
-          </>
+          <Sparkle delay={0.4 + index * 0.1} className="absolute bottom-20 sm:bottom-24 right-3 sm:right-4 h-2.5 w-2.5 sm:h-3 sm:w-3 z-10" />
         )}
 
         {/* Icon stage */}

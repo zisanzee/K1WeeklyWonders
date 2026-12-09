@@ -1,6 +1,7 @@
 import { usePlayerStore } from '@/auth/playerStore';
 import { API_BASE, withQuery, fetchWithTimeout } from '@/api/apiClient';
 import { detectDevice } from '@/api/deviceFingerprint';
+import { GAME_CATALOG } from '@/games/registry';
 
 // The API origin, query-string building and the fetch timeout all come from
 // apiClient.js — this file used to redeclare its own copy of the first two and
@@ -14,6 +15,25 @@ const LEGACY_CLASS_ID = 'k12026-pny';
 
 // The fingerprint itself lives in deviceFingerprint.js so it can be unit
 // tested against real user-agent strings without a DOM.
+
+// A play is logged with its `progressKey` ('game1', 'bonusGame1'), which is the
+// string every game already passes and the stats tables are keyed on. The
+// LEADERBOARD, however, is weighted by the class's GameAccess row
+// (featured/main/previous), and those rows are keyed by the catalogue `key`
+// ('1', 'b1'). The two are different namespaces and the server has no copy of
+// the registry, so the mapping is resolved here and sent alongside.
+//
+// Resolved rather than asked of every caller: logPlaySession has ~20 call sites
+// across the games and not one of them should have to know this detail.
+// Unresolved (a retired slug) sends null and the server weights it as main.
+const KEY_BY_PROGRESS_KEY = new Map(
+  GAME_CATALOG.map((entry) => [entry.progressKey, entry.key])
+);
+
+function gameKeyForProgressKey(progressKey) {
+  if (!progressKey) return null;
+  return KEY_BY_PROGRESS_KEY.get(String(progressKey)) ?? null;
+}
 
 export async function logPlaySession({
   game,
@@ -35,6 +55,9 @@ export async function logPlaySession({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         game,
+        // See gameKeyForProgressKey above — the leaderboard's weight comes from
+        // the class's GameAccess row for this key.
+        gameKey: gameKeyForProgressKey(game),
         playerName,
         classId,
         studentId,

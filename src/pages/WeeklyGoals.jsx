@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { fetchPlayerWeekly } from '@/api/logPlaySession';
 import { GAME_CATALOG } from '@/games/gameAccess';
+import { TROPHY_POINTS, WEEKLY_MISSION_TARGET } from '@/games/trophyPoints';
 
 // Maps a PlaySession game slug (game1…game9, bonusGame1) to a friendly
 // emoji + title so the mission tiles can show *which* games were played.
@@ -30,7 +31,10 @@ function localDayKey(date) {
 
 // The mission is "play 4 DIFFERENT games" so the slots fill with the distinct
 // games discovered this week (in first-played order), not with repeat plays.
-const TARGET = 4;
+// The number comes from the shared trophy module so the card, this component
+// and the server can never disagree about what "the mission" is.
+const TARGET = WEEKLY_MISSION_TARGET;
+const MISSION_BONUS = TROPHY_POINTS.missionBonus;
 
 const FONT = "'Fredoka', system-ui, sans-serif";
 // Frosted-glass chrome that matches the rest of the aurora beta page.
@@ -103,26 +107,41 @@ export default function WeeklyGoals({ classId, playerName }) {
     };
   }, [classId, playerName]);
 
-  const { trophies, days, distinctGames, doneGames, completed } = useMemo(() => {
-    const plays = data?.plays || [];
-    const distinct = [];
-    const seen = new Set();
-    for (const p of plays) {
-      const key = String(p.game).toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        distinct.push(infoFor(key));
+  const { trophies, missionBonus, days, distinctGames, doneGames, completed } =
+    useMemo(() => {
+      const plays = data?.plays || [];
+      const distinct = [];
+      const seen = new Set();
+      for (const p of plays) {
+        const key = String(p.game).toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          distinct.push(infoFor(key));
+        }
       }
-    }
-    const daySet = new Set(plays.map((p) => localDayKey(p.completedAt)));
-    return {
-      trophies: plays.length,
-      days: daySet.size,
-      distinctGames: distinct.length,
-      doneGames: distinct.slice(0, TARGET),
-      completed: distinct.length >= TARGET,
-    };
-  }, [data]);
+      const daySet = new Set(plays.map((p) => localDayKey(p.completedAt)));
+      const completed = distinct.length >= TARGET;
+
+      // Trophies come from the SERVER, never from `plays.length`.
+      //
+      // A play is worth 2/3/4 depending on the game (featured/main/previous)
+      // plus a one-off +5 for the mission — see src/games/trophyPoints.js. The
+      // weight depends on the class's own game setup, which this component does
+      // not have, so recomputing it here would drift from the leaderboard.
+      // `data.playTrophies` is available too, for the pre-bonus figure.
+      //
+      // `plays.length` is deliberately NOT the fallback: if the server ever
+      // omits the field, showing a wrong total is worse than showing none, and
+      // that is exactly the "1 play = 1 trophy" conflation this change removes.
+      return {
+        trophies: data?.trophies ?? 0,
+        missionBonus: data?.missionBonus ?? 0,
+        days: daySet.size,
+        distinctGames: distinct.length,
+        doneGames: distinct.slice(0, TARGET),
+        completed: data?.missionComplete ?? completed,
+      };
+    }, [data]);
 
   if (loading) {
     return (
@@ -257,7 +276,7 @@ export default function WeeklyGoals({ classId, playerName }) {
                 : `Play ${TARGET} different games before Friday!`}
             </p>
           </div>
-          {completed && (
+          {completed ? (
             <motion.span
               initial={{ scale: 0 }}
               animate={{ scale: 1 }}
@@ -269,6 +288,21 @@ export default function WeeklyGoals({ classId, playerName }) {
               }}
             >
               🎉 Done!
+            </motion.span>
+          ) : (
+            /* The +5 on offer, shown while it is still EARN-ABLE. This is the
+               same award the server pays (WEEKLY_MISSION_TARGET different
+               games), so the promise and the payout cannot drift. */
+            <motion.span
+              animate={{ scale: [1, 1.06, 1] }}
+              transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+              className="rounded-full px-3 py-1.5 text-xs font-black text-white shadow-md sm:text-sm"
+              style={{
+                background: 'linear-gradient(135deg,#f0abfc 0%,#a855f7 55%,#7c3aed 100%)',
+                boxShadow: '0 6px 16px -6px rgba(168,85,247,0.8)',
+              }}
+            >
+              +{MISSION_BONUS} trophies
             </motion.span>
           )}
         </div>
@@ -311,8 +345,20 @@ export default function WeeklyGoals({ classId, playerName }) {
           {distinctGames === 0
             ? 'Play your first game to start!'
             : completed
-              ? 'See you next week for a new mission!'
+              ? missionBonus > 0
+                ? `Mission bonus banked: +${missionBonus} trophies!`
+                : 'See you next week for a new mission!'
               : `${TARGET - distinctGames} more ${TARGET - distinctGames === 1 ? 'game' : 'games'} to go!`}
+        </p>
+
+        {/* How trophies are earned, spelled out once rather than repeated on
+            every game card. The card badges show the per-game number; this
+            explains where the numbers come from. */}
+        <p
+          className="mt-1.5 text-center text-[10px] font-semibold leading-snug sm:text-[11px]"
+          style={{ color: TEXT_MUTED }}
+        >
+          Featured games +{TROPHY_POINTS.featured} · new games +{TROPHY_POINTS.main} · previous games +{TROPHY_POINTS.secondary}
         </p>
       </motion.div>
     </div>
