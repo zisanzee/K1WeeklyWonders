@@ -31,6 +31,50 @@
 // PANEL.right), which is what makes the page read as one column.
 
 // ---------------------------------------------------------------------------
+// START — the instruction screen shown once before the game begins.
+//
+// Full-screen guide art with the Play button near the bottom. The guide is drawn
+// with a COVER fit, so a different-aspect instruction sheet still fills the canvas
+// (cropping rather than letterboxing); at its native 1024x1536 it fills exactly,
+// with no crop at all.
+// ---------------------------------------------------------------------------
+export const START = {
+  depth: 10,
+  guideImageKey: 'guide',
+  playImageKey: 'playButton',
+
+  // A brief fade so the handover from the loader is not a hard cut.
+  fadeInMs: 320,
+  fadeColor: 0x0b1e33,
+
+  // The button's HEIGHT is tuned; its width follows the art's aspect (550x200), so
+  // it is never squashed. 104 tall = 286 wide, which is big enough for a four-year
+  // -old to hit confidently without dominating the guide's artwork.
+  playHeight: 104,
+  // Distance from the BOTTOM edge. The guide's own bottom area is left clear in
+  // the artwork, so the button sits in that space rather than over its content.
+  playBottomInset: 34,
+  // A slow "come play" bob, so it reads as the interactive thing on the screen
+  // before the child has touched anything. Same idea as mama-birds-eggs' StartScene.
+  bobPx: 8,
+  bobMs: 900,
+  // Press feedback: the button dips and dims slightly, then the scene advances.
+  pressScale: 0.94,
+  pressMs: 90,
+  // The scene waits this long after the press before starting the game, so the
+  // press animation is actually SEEN rather than replaced instantly by the reveal.
+  handoverMs: 140,
+
+  // The intro narration. It is a one-shot voice track, NOT the music bed: the
+  // looping bed must not start until the child has tapped Play.
+  introVolume: 0.95,
+  // A failed autoplay is expected (browsers block audio before a gesture). The
+  // scene retries on the first pointerdown instead of showing an error the child
+  // cannot act on.
+  retryIntroOnTouch: true,
+};
+
+// ---------------------------------------------------------------------------
 // BACKDROP — a painted meadow image, cover-fitted to the canvas.
 //
 // The hand-painted sky gradient that used to be here survives only as the
@@ -162,6 +206,56 @@ export const HERO = {
   farmerHaloAlpha: 0.95,
   farmerHaloOuterScale: 1.3,
   farmerHaloOuterAlpha: 0.5,
+
+  // -------------------------------------------------------------------------
+  // SPEAKING HIGHLIGHT — what happens behind him while the prompt audio plays.
+  //
+  // REBUILT after a screenshot showed the first attempt failing badly: a large grey
+  // disc with a hard rim that overflowed the card and read as a smudge. Three things
+  // were wrong and all three are fixed here.
+  //
+  //   1. COLOUR. Navy was picked to read as "a shadow", but on a pastel card with a
+  //      pink and orange palette it matched nothing and looked like dirt. It is WARM
+  //      AMBER now — the same family as the streak badge and the prompt band — so it
+  //      reads as light coming off the character rather than something spilled on him.
+  //   2. SIZE. It was 1.34x the spotlight, so it spilled into the card's corner. It
+  //      now hugs the spotlight at 1.04x and builds its softness OUTWARD in strokes.
+  //   3. SHAPE. A filled disc with a single hard outline is a flat shape. N
+  //      concentric strokes, each wider and fainter, give a real glow that fades to
+  //      nothing at its edge.
+  // -------------------------------------------------------------------------
+  speakGlowColor: 0xfbbf24,
+  // Alpha of the INNERMOST stroke. Each successive ring is `falloff` times fainter,
+  // which is what turns a stack of circles into a gradient.
+  speakGlowAlpha: 0.5,
+  speakGlowRings: 5,
+  // Thickness of the innermost stroke; outer rings are thicker so the glow spreads
+  // rather than drawing five visible hairlines.
+  speakGlowStrokeW: 4,
+  speakGlowStrokeGrow: 2.4,
+  // How much fainter each ring is than the one inside it.
+  speakGlowFalloff: 0.62,
+  // Spacing between rings, as a fraction of the spotlight radius.
+  speakGlowSpread: 0.055,
+  // The glow starts just OUTSIDE the white spotlight (1.04x) so it never sits on his
+  // silhouette as a dirty wash.
+  speakGlowBaseScale: 1.04,
+  // One breath of the pulse, in ms. 620 is roughly 1.6 beats a second — animated
+  // without looking like a heartbeat monitor.
+  speakPulseMs: 620,
+  // How far the glow grows at the peak of each pulse. Small on purpose: the glow
+  // should breathe, not throb.
+  speakPulseScale: 1.07,
+  // Fade in/out when speech starts and stops, so the glow never snaps on mid-frame.
+  speakFadeMs: 140,
+  // The talk-again hint, in the same amber family so it belongs to the highlight.
+  speakHint: '\uD83D\uDD0A',
+  speakHintSize: '18px',
+  speakHintAlpha: 0.7,
+  speakHintColor: '#b45309',
+  // The hint bobs gently, so it is noticed without competing with the pulse.
+  speakHintBobPx: 3,
+  speakHintBobMs: 1400,
 
   // The idle: bob, tilt and a scale breath, each on its OWN period so the loops
   // never line up and he never looks like he is ticking.
@@ -565,7 +659,12 @@ export const COMPLETE = {
 // pre-recorded number-word clips — that is the counting scaffold.
 // ---------------------------------------------------------------------------
 export const VOICE = {
-  count: 0.95,
+  // The spoken question: "Farmer Finn needs" + number word + item. Spoken on every
+  // round start, and again whenever the child re-asks (see GameScene).
+  prompt: 0.95,
+  // The running count, said as each piece lands. Slightly quieter than the prompt
+  // so a rapid run of drops does not dominate the mix.
+  count: 0.9,
 };
 
 export const SFX = {
@@ -612,6 +711,7 @@ export const CONFETTI = {
 
 // One aggregate, so a future live-tuning panel can read the whole config.
 export const TUNING = {
+  START,
   SKY,
   DECOR,
   HUD,

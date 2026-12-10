@@ -43,6 +43,9 @@ export const cld = (url) => url.replace('/image/upload/', '/image/upload/f_auto,
 // ORDER IS THE IDENTITY. The array index IS the frame number, so re-ordering or
 // removing an entry changes the animation. Verified: frames 1, 13 and 26 each
 // return 200 image/png, ~16 KB apiece (≈420 KB for the sequence).
+// The number-word clips (one..ten) are shared, not duplicated here: they come from
+// @/phaser/common/numbersVoice via NUMBERS_VOICE_MANIFEST. Game.jsx adds them to
+// the preload list, and voice.js reads them by their `voice-<word>` keys.
 export const FIRE = {
   // 1-indexed in the source, but stored 0-indexed here so the array index and the
   // animation frame number are the same thing with no off-by-one to remember.
@@ -117,6 +120,50 @@ export const AUDIO = {
   // Shared cross-game SFX.
   pop1: '/PhaserAssets/pop_fx/pop-1.mp3',
   wrong: '/PhaserAssets/wrong.wav',
+
+  // THE COLOUR WORDS, spoken after a count: "four ... red".
+  //
+  // These are the only lines this game owns. The NUMBERS (one..ten) come from the
+  // shared map in @/phaser/common/numbersVoice, so there is no second copy of them
+  // here — see voice.js for the chain.
+  voiceRed: 'https://res.cloudinary.com/hijmipga/video/upload/v1796905440/red_kymqp1.mp3',
+  voiceBlue: 'https://res.cloudinary.com/hijmipga/video/upload/v1796905440/blue_mr6nps.mp3',
+
+  // THE ROUND PROMPTS. Played once at the start of each round and replayed by
+  // tapping the octopus.
+  //
+  // 'free' and 'half' are complete sentences. The two 'target' clips are only the
+  // FIRST HALF of their sentence ("Red needs"), so the number word is chained onto
+  // them — see speakPrompt in voice.js.
+  voiceAnyWay:
+    'https://res.cloudinary.com/hijmipga/video/upload/v1796907150/any_way_lkn0gs.mp3',
+  voiceEvenly:
+    'https://res.cloudinary.com/hijmipga/video/upload/v1796907148/evenly_al1qxj.mp3',
+  voiceRedNeeds:
+    'https://res.cloudinary.com/hijmipga/video/upload/v1796907146/red_needs_d1ocm0.mp3',
+  voiceBlueNeeds:
+    'https://res.cloudinary.com/hijmipga/video/upload/v1796907146/blue_needs_taj19u.mp3',
+
+  // The START SCREEN narration. Plays over the guide image and is cut the moment
+  // Play is pressed.
+  introVoice:
+    'https://res.cloudinary.com/hijmipga/video/upload/v1796909532/making_and_splitting_intro_ydeatd.mp3',
+};
+
+// ---- START SCREEN ART ---------------------------------------------------------
+//
+// The guide image is a full-bleed backdrop carrying its own framing and text, so it
+// is drawn to COVER the canvas rather than fitted inside it — fitting would leave
+// bars and shrink its text.
+// THE KEY NAMES ARE THE TEXTURE KEYS the scene looks up, so they must match the
+// strings in GameScene exactly. `startGuide` rather than `guide` because a bare
+// 'guide' is generic enough to collide with another game's manifest in a shared
+// cache, and the mismatch is invisible — Phaser just draws nothing.
+export const START_ART = {
+  startGuide:
+    'https://res.cloudinary.com/hijmipga/image/upload/v1796909441/Space_Grouping_Adventure_Guide_1_vwo1is.png',
+  playButton:
+    'https://res.cloudinary.com/hijmipga/image/upload/v1796898157/Play_Button_epzss9.png',
 };
 
 // Phaser chooses a codec from the URL and does not trust Cloudinary "video"
@@ -125,6 +172,15 @@ export const AUDIO = {
 // hosted that way is pinned to mp3 explicitly.
 const AUDIO_TYPE_OVERRIDES = {
   bgMusic: 'mp3',
+  // Cloudinary serves these from /video/upload/, which Phaser does not trust as
+  // audio from the URL alone — pinned explicitly like every other clip here.
+  voiceRed: 'mp3',
+  voiceBlue: 'mp3',
+  voiceAnyWay: 'mp3',
+  voiceEvenly: 'mp3',
+  voiceRedNeeds: 'mp3',
+  voiceBlueNeeds: 'mp3',
+  introVoice: 'mp3',
 };
 
 // The Phaser texture key for frame `i`. Kept in one function so the loader and the
@@ -139,6 +195,11 @@ export const ASSET_MANIFEST = [
   // The 26 fire frames, as plain images. Each becomes its own texture under
   // `fire-0` … `fire-25`; the scene assembles them into one animation.
   ...FIRE.frames.map((url, i) => ({ type: 'image', key: fireFrameKey(i), url })),
+  // The start screen's two images. Declared here as well as exported above,
+  // because ASSET_MANIFEST is what the preload actually reads — an export alone
+  // would leave the keys undefined at runtime (Phaser draws nothing for a missing
+  // texture, which is easy to miss).
+  ...Object.entries(START_ART).map(([key, url]) => ({ type: 'image', key, url })),
   ...Object.entries(AUDIO)
     .filter(([, url]) => url)
     .map(([key, url]) => {

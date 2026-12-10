@@ -20,6 +20,7 @@
 import { useNavigate } from 'react-router-dom';
 import BaseGame from '@/phaser/BaseGame';
 import BasePreloadScene from '@/phaser/BasePreloadScene';
+import StartScene from '@/games/count-and-win/StartScene';
 import GameScene, { BACKGROUND_COLOR } from '@/games/count-and-win/GameScene';
 import { ASSET_MANIFEST } from '@/games/count-and-win/assets';
 import { NUMBERS_VOICE_MANIFEST } from '@/phaser/common/numbersVoice';
@@ -29,16 +30,20 @@ export default function Game({ playerName }) {
   const navigate = useNavigate();
 
   // Factory (not a static array) — BaseGame calls this once per mount, so a
-  // fresh set of scene instances is created each time. No level select: the
-  // preloader goes straight into GameScene.
+  // fresh set of scene instances is created each time.
   //
-  // The manifest is this game's own clips PLUS the ten shared number words,
-  // because the basket speaks the running count.
+  // THE ORDER IS: preload -> START (instruction screen) -> GameScene. The
+  // preloader hands over to StartScene so the guide art and the intro narration are
+  // already downloaded before it appears, which means the child never sees a
+  // half-drawn instruction screen.
+  //
+  // The manifest is this game's own clips PLUS the ten shared number words, because
+  // the basket speaks the running count.
   const buildScenes = () => [
     new BasePreloadScene({
       key: 'PreloadScene',
       assets: [...ASSET_MANIFEST, ...NUMBERS_VOICE_MANIFEST],
-      nextSceneKey: 'GameScene',
+      nextSceneKey: 'StartScene',
       loadingEmoji: '\uD83E\uDDFA',
       loadingText: 'Getting the harvest ready...',
       // The meadow painting's own average tones, from sky to grass, so the handover
@@ -46,6 +51,7 @@ export default function Game({ playerName }) {
       bgColors: [0x9fd8e8, 0xbfe4cd, 0xd9edb0],
       midStop: 0.55,
     }),
+    new StartScene(),
     // The scene has no React context, so the player's name is handed over here
     // purely to dress the completion card.
     new GameScene({ playerName }),

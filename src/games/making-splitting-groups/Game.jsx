@@ -21,6 +21,7 @@ import BaseGame from '@/phaser/BaseGame';
 import BasePreloadScene from '@/phaser/BasePreloadScene';
 import GameScene, { BACKGROUND_COLOR } from '@/games/making-splitting-groups/GameScene';
 import { ASSET_MANIFEST } from '@/games/making-splitting-groups/assets';
+import { NUMBERS_VOICE_MANIFEST } from '@/phaser/common/numbersVoice';
 import { logPlaySession } from '@/api/logPlaySession';
 
 /**
@@ -38,7 +39,9 @@ export default function Game({ playerName, onPhaserGame }) {
   const buildScenes = () => [
     new BasePreloadScene({
       key: 'PreloadScene',
-      assets: ASSET_MANIFEST,
+      // The game's own clips PLUS the ten shared number words, because every
+      // spoken count chains a colour word onto a number ("four ... red").
+      assets: [...ASSET_MANIFEST, ...NUMBERS_VOICE_MANIFEST],
       nextSceneKey: 'GameScene',
       loadingEmoji: '\uD83D\uDE80',
       loadingText: "Fueling Captain Nova's rockets...",

@@ -197,6 +197,23 @@ export const HUD = {
 
 export const NOVA = {
   depth: 45,
+  // WHILE THE PROMPT IS SPEAKING the octopus is lit by a soft pulsing halo, so a
+  // silent room still points at who is talking. Two stacked discs rather than one:
+  // the wider, fainter ring is what gives the glow a soft edge instead of a hard
+  // circle.
+  glow: {
+    depth: 44,
+    radius: 92,
+    outerScale: 1.35,
+    color: 0xfde68a,
+    innerAlpha: 0.3,
+    outerAlpha: 0.14,
+    // The pulse rides on top of the fade-in, so the glow breathes while it is up.
+    pulseScale: 1.12,
+    pulseMs: 900,
+    fadeInMs: 180,
+    fadeOutMs: 260,
+  },
   // THE OCTOPUS SPRITE, replacing the spaceman emoji. A 400x400 RGBA PNG drawn as
   // a Phaser Image — so there is no ascent to clip and no padding to add.
   imageKey: 'octopus',
@@ -954,9 +971,56 @@ export const CONFETTI = {
 export const SFX = {
   pop1Key: 'pop1',
   pop1Volume: 0.4,
+  // The intro narration is the only voice on the start screen, so it is allowed to
+  // sit above the music bed.
+  introVolume: 0.85,
   wrongKey: 'wrong',
   wrongVolume: 0.5,
   bgMusicVolume: 0.22,
+};
+
+// ---------------------------------------------------------------------------
+// START SCREEN — shown once, before round 1.
+//
+// The guide art is 1024x1536, i.e. a 2:3 portrait — the SAME ratio as the canvas,
+// so it is drawn to cover the full screen with no letterboxing and no cropping.
+// That is why this is a plain full-canvas image rather than a fitted one.
+// ---------------------------------------------------------------------------
+export const START = {
+  depth: 200,
+  // The play button is 550x200 (ratio 2.75). Sized by WIDTH so it keeps its shape,
+  // and placed low but clear of the very bottom edge — a child holding a tablet
+  // rests their thumb there.
+  buttonWidth: 300,
+  buttonYFrac: 0.84,
+  // A slow breathing pulse, so the button reads as live without moving far enough
+  // to make it hard to hit.
+  pulseScale: 1.05,
+  pulseMs: 1100,
+  // Fade-out of the whole screen when Play is pressed. Short enough not to feel
+  // like a loading gap.
+  fadeOutMs: 320,
+};
+//
+// The line is two recorded clips: a shared number word ("four") and this game's
+// colour word ("red"). Played back-to-back they sound like two separate
+// utterances, because each file carries a little silence — at the tail of the
+// number, at the head of the colour.
+//
+// `overlapMs` fires the colour word BEFORE the number word finishes, so the two
+// tails butt together and it reads as one phrase: "four-red".
+// ---------------------------------------------------------------------------
+export const VOICE = {
+  // How much of the number clip's tail to give up.
+  //
+  // This is the ONE number to tune if the gap is still wrong. Too small and the
+  // pause remains; too large and the number's own consonant gets clipped, which
+  // sounds worse than a pause.
+  //
+  // 120 was audibly close but still left a gap; 200 tightens it further. The cap
+  // in voice.js keeps the number word from being cut even if this is raised past
+  // what the clip can spare.
+  overlapMs: 200,
 };
 
 // ---------------------------------------------------------------------------

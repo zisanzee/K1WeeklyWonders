@@ -10,6 +10,7 @@ import {
   farmerPrompt,
   farmerPromptParts,
   feedbackFor,
+  promptClips,
   generateRound,
   generateRoundPlan,
   moveItem,
@@ -19,6 +20,7 @@ import {
   successLine,
   targetLabel,
 } from '@/games/count-and-win/levels';
+import { PROMPT_AUDIO } from '@/games/count-and-win/assets';
 import { ITEM, PANEL } from '@/games/count-and-win/tuning';
 
 // These are the parts of the game that are invisible until a child plays: an
@@ -110,17 +112,12 @@ describe('harvest sets', () => {
     const expected = {
       apples: 0x1f34e,
       bananas: 0x1f34c,
-      grapes: 0x1f347,
       oranges: 0x1f34a,
       strawberries: 0x1f353,
-      cherries: 0x1f352,
       peaches: 0x1f351,
       lemons: 0x1f34b,
       carrots: 0x1f955,
       tomatoes: 0x1f345,
-      broccoli: 0x1f966,
-      corn: 0x1f33d,
-      garlic: 0x1f9c4,
       cucumbers: 0x1f952,
       eggplants: 0x1f346,
       potatoes: 0x1f954,
@@ -136,11 +133,11 @@ describe('harvest sets', () => {
     expect(actual).toEqual(expected);
   });
 
-  it('avoids emoji newer than 12.0, which render as empty boxes on old tablets', () => {
-    // A tofu box is a worse failure for a child than a different vegetable. Every
-    // glyph is checked against a floor: Emoji 12.0 additions start at U+1F9C4, so
-    // nothing above that range is allowed except the handful known to be 12.0.
-    const EMOJI_12 = new Set([0x1f9c4]); // garlic, the newest glyph in use
+  it('avoids emoji newer than 13.0, which render as empty boxes on old tablets', () => {
+    // A tofu box is a worse failure for a child than a different vegetable. The set
+    // no longer contains anything newer than Emoji 3.0, so there is no allowance
+    // list any more — everything must sit below the 13.0 additions.
+    const EMOJI_12 = new Set(); // nothing in use needs an allowance
     const EMOJI_13_PLUS_START = 0x1fad0; // bell pepper onward (13.0+)
 
     CATEGORIES.forEach((category) =>
@@ -202,6 +199,52 @@ describe('generateRound', () => {
       expect(it.rotation).toBeGreaterThanOrEqual(-6);
       expect(it.rotation).toBeLessThanOrEqual(6);
     });
+  });
+});
+
+describe('prompt audio chain', () => {
+  it('speaks phrase, number, item — in that order', () => {
+    const round = {
+      target: 4,
+      format: 'numeral',
+      item: { itemKey: 'carrots', name: 'carrots', one: 'carrot' },
+    };
+    expect(promptClips(round)).toEqual([
+      'prompt-farmer-finn-needs',
+      'voice-four',
+      'prompt-carrots',
+    ]);
+  });
+
+  it('drops a piece rather than emitting a null when something is missing', () => {
+    // A round whose item has no recorded clip must still say "Farmer Finn needs
+    // four" instead of queueing a `prompt-undefined` that never plays and stalls
+    // the sentence on the first gap.
+    const round = { target: 2, format: 'numeral', item: { name: 'x', one: 'x' } };
+    expect(promptClips(round)).toEqual(['prompt-farmer-finn-needs', 'voice-two']);
+  });
+
+  it('has a recorded clip for EVERY item in the game', () => {
+    // The join between levels.js (`itemKey`) and assets.js (`prompt-<key>`) is by
+    // string only, so a renamed key would silently unvoice that round. This is the
+    // test that catches it.
+    CATEGORIES.forEach((category) => {
+      category.items.forEach((item) => {
+        expect(item.itemKey, `${item.name} needs an itemKey`).toBeTruthy();
+        expect(PROMPT_AUDIO, `${item.name} has no prompt clip`).toHaveProperty(
+          `prompt-${item.itemKey}`
+        );
+      });
+    });
+  });
+
+  it('has the phrase clip, without which no prompt can be spoken', () => {
+    expect(PROMPT_AUDIO).toHaveProperty('prompt-farmer-finn-needs');
+  });
+
+  it('uses a unique itemKey per item', () => {
+    const keys = CATEGORIES.flatMap((c) => c.items.map((i) => i.itemKey));
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });
 

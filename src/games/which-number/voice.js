@@ -25,16 +25,24 @@ function numberKey(value) {
  * Build a voice player bound to one scene.
  *
  * @param {Phaser.Scene} scene
+ * @param {object} [handlers]
+ * @param {() => void} [handlers.onSpeakingChange]
+ *   Called with `true` when a line starts and `false` when the queue drains,
+ *   is cancelled, or a clip fails. The scene uses it to light up the speaker
+ *   while anything is being said — note it covers EVERY line (prompt, result,
+ *   wrong, completion), not just the prompt, because "is Ollie talking" is the
+ *   question the highlight is answering.
  * @returns {{
  *   speakPrompt: (round: object) => void,
  *   speakResult: (round: object) => void,
  *   speakWrong: () => void,
  *   speakCompletion: () => void,
+ *   isSpeaking: () => boolean,
  *   stop: () => void,
  *   destroy: () => void,
  * }}
  */
-export function createVoicePlayer(scene) {
+export function createVoicePlayer(scene, { onSpeakingChange } = {}) {
   // The queue holds { key, volume } entries. `current` is the Sound actually
   // playing, tracked so stop() can destroy it rather than leaving it orphaned
   // in the SoundManager (which is per-Game, so it would outlive the scene).
@@ -43,8 +51,21 @@ export function createVoicePlayer(scene) {
 
   const has = (key) => !!key && scene.cache.audio.exists(key);
 
+  // Speaking state is DERIVED from `current`, and republished only on change so
+  // the scene gets one event per transition rather than one per clip.
+  let speaking = false;
+  function publish(next) {
+    if (next === speaking) return;
+    speaking = next;
+    onSpeakingChange?.(next);
+  }
+
   function playNext() {
-    if (current || queue.length === 0) return;
+    if (current || queue.length === 0) {
+      // Nothing left to play — the line is finished.
+      if (!current && queue.length === 0) publish(false);
+      return;
+    }
 
     const next = queue.shift();
     if (!has(next.key)) {
@@ -56,6 +77,7 @@ export function createVoicePlayer(scene) {
 
     const sound = scene.sound.add(next.key, { volume: next.volume });
     current = sound;
+    publish(true);
 
     sound.once('complete', () => {
       sound.destroy();
@@ -73,6 +95,7 @@ export function createVoicePlayer(scene) {
       current.destroy();
       current = null;
     }
+    publish(false);
   }
 
   function speak(clips) {
@@ -112,6 +135,8 @@ export function createVoicePlayer(scene) {
     speakCompletion() {
       speak([{ key: 'completion', volume: VOICE.completion }]);
     },
+
+    isSpeaking: () => speaking,
 
     stop,
 

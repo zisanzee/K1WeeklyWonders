@@ -152,7 +152,12 @@ export default class GameScene extends BaseScene {
     this.buildFeedback();
     this.buildCheckButton();
 
-    this.voice = createCountVoice(this);
+    // The voice player reports when a sentence starts and finishes, which is what
+    // drives the talking highlight behind the farmer. It is edge-triggered, so this
+    // fires once per sentence rather than once per clip.
+    this.voice = createCountVoice(this, {
+      onSpeakingChange: (speaking) => this.setSpeaking(speaking),
+    });
     ensureBgMusic(this, SFX.bgMusicVolume);
 
     this.refreshRound();
@@ -163,6 +168,9 @@ export default class GameScene extends BaseScene {
     // the Home button would be dead for every replay.
     this.events.once('shutdown', () => {
       this.voice?.stop();
+      // The highlight's looping tween would otherwise keep running against a destroyed
+      // scene on the way out.
+      this.setSpeaking(false);
       this.feedbackTimer?.remove(false);
     });
   }
@@ -452,6 +460,8 @@ export default class GameScene extends BaseScene {
         .setOrigin(0.5)
         .setScale(this.farmerBaseScale)
         .setDepth(HERO.depth + 2);
+
+      this.buildSpeakingHighlight(haloR);
     } else {
       // The art failed to load. An emoji keeps the character present rather than
       // leaving an empty hole in the card.
@@ -465,6 +475,7 @@ export default class GameScene extends BaseScene {
     }
 
     this.startFarmerIdle();
+    this.buildFarmerTapTarget();
 
     // The 🔥 streak badge, anchored to the TOP-RIGHT CORNER of the farmer's box —
     // not on his face, which is where an offset from his centre landed.
@@ -497,6 +508,29 @@ export default class GameScene extends BaseScene {
     // sizes or styles. All three sit in `promptParts` and are rebuilt per round
     // (see setPrompt), because their widths decide the centring.
     this.promptParts = this.add.container(0, 0).setDepth(HERO.depth + 2);
+
+    // TAP THE PROMPT TO HEAR IT AGAIN.
+    //
+    // The most common thing a child does when they did not catch a spoken question
+    // is tap it. The target is the WHOLE band, not the words, because a
+    // four-year-old aims at the panel rather than at a line of text — and it sits
+    // under the prompt parts (below their depth) so it never blocks anything else.
+    const replay = this.add
+      .rectangle(
+        this.scale.width / 2,
+        (HERO.promptTop + HERO.promptBottom) / 2,
+        COL_W - HERO.promptInsetX * 2,
+        HERO.promptBottom - HERO.promptTop,
+        0x000000,
+        0
+      )
+      .setDepth(HERO.depth)
+      .setInteractive({ useHandCursor: true });
+
+    replay.on('pointerup', () => {
+      if (this.phase !== 'playing') return;
+      this.voice?.speakPrompt(this.round);
+    });
 
     // Everything else that changes per round lives here: the number and its tally.
     this.heroParts = this.add.container(0, 0).setDepth(HERO.depth + 2);
@@ -544,6 +578,163 @@ export default class GameScene extends BaseScene {
       yoyo: true,
       repeat: -1,
       ease: 'Sine.easeInOut',
+    });
+  }
+
+  /**
+   * THE SPEAKING HIGHLIGHT — a warm, pulsing glow behind the farmer while the prompt
+   * audio is playing.
+   *
+   * REBUILT after a screenshot showed the first attempt failing: a big grey disc with
+   * one hard rim, overflowing the card and reading as a smudge. Three fixes:
+   *
+   *   • WARM AMBER, not navy. Navy was meant to read as a shadow, but on a pastel
+   *     card with a pink/orange palette it matched nothing and looked like dirt.
+   *     Amber is the same family as the streak badge and the prompt band, so it reads
+   *     as light coming OFF the character.
+   *
+   *   • N CONCENTRIC STROKES, not a fill plus an outline. Each ring is wider and
+   *     `speakGlowFalloff` times fainter than the one inside it, so the stack fades to
+   *     nothing at its edge — a real glow instead of a flat shape.
+   *
+   *   • LOCAL COORDINATES. THE BUG IN THE FIRST ATTEMPT: the ring was drawn at
+   *     `(farmerCx, farmerCy)` and then SCALED. A Graphics object scales about its own
+   *     origin (0,0), so growing it by 1.1 both grew the circle AND translated it away
+   *     from the farmer by a tenth of its position — the highlight visibly detached
+   *     sideways. Drawing at (0,0) and positioning the Graphics object fixes it, so
+   *     the pulse grows in place.
+   *
+   * `haloR` is the radius of the white spotlight he already stands on, so the glow
+   * always starts just OUTSIDE it whatever the art size is.
+   */
+  buildSpeakingHighlight(haloR) {
+    // Positioned at the farmer, drawn at local (0,0) — see the coordinate note above.
+    this.speakGlow = this.add
+      .graphics({ x: HERO.farmerCx, y: HERO.farmerCy })
+      .setDepth(HERO.depth + 1)
+      .setAlpha(0);
+
+    // Innermost ring first, so the fainter outer rings paint OVER it and the stack
+    // reads as one soft edge rather than as several visible circles.
+    for (let i = 0; i < HERO.speakGlowRings; i += 1) {
+      const r = haloR * HERO.speakGlowBaseScale + haloR * HERO.speakGlowSpread * i;
+      const alpha = HERO.speakGlowAlpha * HERO.speakGlowFalloff ** i;
+      const w = HERO.speakGlowStrokeW + HERO.speakGlowStrokeGrow * i;
+
+      this.speakGlow.lineStyle(w, HERO.speakGlowColor, alpha);
+      this.speakGlow.strokeCircle(0, 0, r);
+    }
+
+    this.speakTween = null;
+    this.speaking = false;
+  }
+
+  /**
+   * Starts or stops the talking highlight.
+   *
+   * Called from the voice player's EDGE-TRIGGERED `onSpeakingChange`, so it runs once
+   * per sentence rather than once per clip — restarting a looping tween on each of
+   * the three clips would make the pulse visibly stutter.
+   *
+   * Every fade target is an ABSOLUTE alpha, never `alpha * factor`: a relative value
+   * compounds and fades to nothing within a second.
+   */
+  setSpeaking(speaking) {
+    this.speaking = speaking;
+    if (!this.speakGlow) return;
+
+    this.tweens.killTweensOf(this.speakGlow);
+
+    if (!speaking) {
+      if (this.speakTween) {
+        this.speakTween.stop();
+        this.speakTween = null;
+      }
+      this.tweens.add({
+        targets: this.speakGlow,
+        alpha: 0,
+        duration: HERO.speakFadeMs,
+        ease: 'Sine.easeOut',
+      });
+      return;
+    }
+
+    this.tweens.add({
+      targets: this.speakGlow,
+      alpha: 1,
+      duration: HERO.speakFadeMs,
+      ease: 'Sine.easeOut',
+    });
+
+    // The individual ring alphas are baked into the stroke styles, so the object's own
+    // alpha is a clean 0..1 master fade and the pulse only ever touches scale.
+    this.speakTween = this.tweens.add({
+      targets: this.speakGlow,
+      scale: HERO.speakPulseScale,
+      duration: HERO.speakPulseMs / 2,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+  }
+
+  /**
+   * The farmer is tappable: tapping him re-speaks this round's question.
+   *
+   * The hit rect is OVERSIZED and centred on him rather than following the art's
+   * bounds, because the art has transparent padding on all four sides — its own
+   * bounds include empty pixels a child should not have to hit.
+   *
+   * Bound on the RECT, not the Image: Phaser cannot give a reliable hit shape to an
+   * object whose texture has transparent margins.
+   */
+  buildFarmerTapTarget() {
+    const size = HERO.farmerHeight * 1.25;
+
+    this.farmerHit = this.add
+      .rectangle(HERO.farmerCx, HERO.farmerCy, size, size, 0x000000, 0)
+      .setDepth(HERO.depth + 3)
+      .setInteractive({ useHandCursor: true });
+
+    // A small speaker glyph, so the target is DISCOVERABLE. Without it the farmer
+    // looks like decoration and nobody thinks to touch him. It is tinted dark amber
+    // rather than left as a full-colour emoji, so it belongs to the highlight's
+    // palette instead of sitting on his shoulder as another sticker.
+    const hintY = HERO.farmerCy + HERO.farmerHeight * 0.42;
+
+    this.farmerHint = this.add
+      .text(HERO.farmerCx + HERO.farmerHeight * 0.42, hintY, HERO.speakHint, {
+        fontSize: HERO.speakHintSize,
+        color: HERO.speakHintColor,
+      })
+      .setOrigin(0.5)
+      .setAlpha(HERO.speakHintAlpha)
+      .setDepth(HERO.depth + 3);
+
+    // A slow bob, so the eye finds it without it competing with the speaking pulse.
+    this.tweens.add({
+      targets: this.farmerHint,
+      y: hintY - HERO.speakHintBobPx,
+      duration: HERO.speakHintBobMs / 2,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    this.farmerHit.on('pointerup', () => {
+      if (this.phase !== 'playing') return;
+      this.voice?.speakPrompt(this.round);
+
+      // A tiny squash, so the tap has an immediate physical answer even before the
+      // first clip starts.
+      this.tweens.add({
+        targets: this.farmer,
+        scale: this.farmerBaseScale * 0.94,
+        duration: 90,
+        yoyo: true,
+        ease: 'Sine.easeOut',
+        onComplete: () => this.farmer.setScale(this.farmerBaseScale),
+      });
     });
   }
 
@@ -1622,6 +1813,10 @@ export default class GameScene extends BaseScene {
     this.hideFeedback();
 
     this.checkButton.container.setVisible(true);
+
+    // SPEAK the question, last — after the board is built, so the sentence can never
+    // describe a round that is not on screen yet.
+    this.voice?.speakPrompt(this.round);
   }
 
   /**
@@ -1657,6 +1852,10 @@ export default class GameScene extends BaseScene {
     this.checkButton.container.setVisible(false);
     this.hideFeedback();
 
+    // Silence the prompt: the child is already right, so any still-speaking
+    // "Farmer Finn needs..." half-sentence would talk over the success card.
+    this.voice?.stop();
+
     this.playSuccess();
     this.burstConfetti(
       this.streak >= CONFETTI.streakForBigBurst
@@ -1682,6 +1881,8 @@ export default class GameScene extends BaseScene {
     // passed as `before` and drawn plain (see setPrompt).
     this.setPrompt({ before: HERO.promptWrongText }, true);
     this.shakeFarmer();
+    // Stop the question before the wrong-sound plays, so the two never overlap.
+    this.voice?.stop();
     this.playWrong();
 
     // The advice points at where to look: too many -> the basket, too few -> the

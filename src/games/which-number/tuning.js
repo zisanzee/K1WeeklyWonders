@@ -199,6 +199,30 @@ export const OLLIE = {
   // than a hard disc.
   haloOuterScale: 1.35,
   haloOuterAlpha: 0.07,
+
+  // SPEAKING HIGHLIGHT — while a voice line is playing, the halo brightens and
+  // warms so it is visually obvious that Ollie is the one talking. These are the
+  // values the halo animates TO and back from; the resting values are the two
+  // above. Fading rather than cutting, because a snap would read as a glitch on
+  // a slow tablet.
+  speakHaloColor: 0xfff2b0,
+  speakHaloAlpha: 0.38,
+  speakHaloOuterAlpha: 0.16,
+  speakHaloFadeMs: 200,
+  // THE HIGHLIGHT PULSES while a line plays, rather than sitting at one level.
+  // A static brighter disc is easy to miss next to Ollie's own idle motion; a
+  // breathing glow tracks the voice the way a speaking indicator should.
+  //
+  // These are the FLOOR values of the pulse — the tween runs from here up to the
+  // `speakHalo*` values above and back, so the glow never drops below the
+  // resting halo and never fully dims mid-sentence.
+  speakPulseAlpha: 0.26,
+  speakPulseOuterAlpha: 0.11,
+  speakPulseMs: 620,
+
+  // TAPPING OLLIE REPLAYS THE QUESTION. The art is the cue, this pad is the
+  // target — bigger than the sprite so a child does not have to hit it exactly.
+  tapPadScale: 1.5,
   // IDLE ANIMATION — ONE sprite, DISTORTED, never separated.
   //
   // An earlier attempt cut the art into a head frame and an arms frame and
@@ -506,6 +530,48 @@ export const COMPLETE = {
 // VOICE + SFX. All clips are pre-recorded (see voice.js / assets.js) — the
 // React version already replaced speechSynthesis, and TTS is never used here.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// START SCREEN — the fullscreen instructions card shown before the first round.
+//
+// It is a single image scaled to COVER the canvas (so it never letterboxes
+// inside a differently-shaped viewport), with the play button drawn on top
+// towards the bottom. The welcome voice line plays over it.
+// ---------------------------------------------------------------------------
+export const START_SCREEN = {
+  // Must match the IMAGES keys in assets.js.
+  imageKey: 'startScreen',
+  buttonKey: 'playButton',
+
+  // Above every play surface: the round, the slider and the answers are all
+  // built underneath and only revealed when this is dismissed.
+  depth: 300,
+  buttonDepth: 301,
+
+  // The play button's centre, as a fraction of the canvas height from the TOP.
+  // Sized to sit in the clear band at the bottom of the instruction card.
+  buttonYFrac: 0.86,
+  // Button height in internal px; the width follows the art's aspect ratio.
+  buttonHeight: 150,
+
+  // A gentle attention pulse on the button, so it reads as the thing to press.
+  pulseScale: 1.06,
+  pulseMs: 900,
+  // A soft drop shadow behind the button, so it lifts off the busy card art.
+  shadowDrop: 10,
+  shadowAlpha: 0.3,
+  shadowBlurPx: 26,
+
+  // Fade-out when Play is tapped, before the first round becomes visible.
+  fadeMs: 380,
+
+  // The welcome line, played as soon as the start screen appears.
+  voiceKey: 'introVoice',
+  voiceVolume: 0.95,
+};
+
+// ---------------------------------------------------------------------------
+// VOICE — the in-round spoken lines.
+// ---------------------------------------------------------------------------
 export const VOICE = {
   prompt: 0.95,
   result: 0.95,
@@ -556,6 +622,7 @@ export const TUNING = {
   FEEDBACK,
   CORRECT,
   COMPLETE,
+  START_SCREEN,
   VOICE,
   SFX,
   CONFETTI,

@@ -47,12 +47,18 @@
 // 'playing' -> 'success' -> next round (or 'complete' after round 10).
 import * as Phaser from 'phaser';
 import BaseScene from '@/phaser/BaseScene';
-import { ensureBgMusic, addMuteButton } from '@/phaser/common/audioState';
+import { ensureBgMusic, addMuteButton, isMuted } from '@/phaser/common/audioState';
 import {
   makeConfettiSquareTexture,
   makeConfettiTexture,
 } from '@/phaser/common/sceneAssets';
 import { FIRE, fireFrameKey } from '@/games/making-splitting-groups/assets';
+import {
+  playSequence,
+  promptSequence,
+  speakCount,
+  stopVoice,
+} from '@/games/making-splitting-groups/voice';
 import {
   NUMBER_WORDS,
   TOTAL_ROUNDS,
@@ -84,6 +90,7 @@ import {
   SCALE,
   SFX,
   SKY,
+  START,
   STARS,
   SUCCESS,
 } from '@/games/making-splitting-groups/tuning';
@@ -159,8 +166,161 @@ export default class GameScene extends BaseScene {
 
     ensureBgMusic(this, SFX.bgMusicVolume);
 
-    // Round 1 is built here so the very first frame is fully populated.
+    // Round 1 is built here so the very first frame is fully populated — but the
+    // board is COVERED by the start screen until Play is pressed.
     this.startRound(generateRound(0, null), false);
+
+    this.buildStartScreen();
+
+    // A spoken count must not keep talking after the child has left the game or
+    // after a restart mid-sentence. This tears down only the SCENE's own audio:
+    // the 'making-splitting-groups-home' listener belongs to Game.jsx and has to
+    // survive a restart, or the Home button would be dead on every replay.
+    this.events.once('shutdown', () => {
+      stopVoice();
+      this.stopIntroVoice();
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // START SCREEN — the guide art, the Play button and the intro narration.
+  //
+  // It covers the board rather than delaying the board's construction: round 1 is
+  // already built underneath, so pressing Play reveals an INSTANT, fully populated
+  // screen instead of a second loading pause.
+  // ---------------------------------------------------------------------------
+  buildStartScreen() {
+    const { width: W, height: H } = this.scale;
+
+    this.startScreen = this.add.container(0, 0).setDepth(START.depth);
+
+    // The guide art is 2:3 — the canvas ratio — so it covers the screen exactly.
+    // A `setDisplaySize` to the canvas is therefore a true cover with no bars.
+    const guide = this.add
+      .image(W / 2, H / 2, 'startGuide')
+      .setDisplaySize(W, H)
+      .setOrigin(0.5);
+
+    // A dim scrim behind the button, so it stays legible over whatever the art has
+    // at that point. Kept subtle: the guide is the point, not the button.
+    const scrim = this.add
+      .rectangle(W / 2, H * START.buttonYFrac, W, H * 0.22, 0x000000, 0.28)
+      .setOrigin(0.5);
+
+    // PLAY, sized by WIDTH so the 2.75:1 art keeps its shape.
+    const btnW = START.buttonWidth;
+    const btnH = btnW / (550 / 200);
+    const playY = H * START.buttonYFrac;
+
+    this.startPlayButton = this.add
+      .image(W / 2, playY, 'playButton')
+      .setDisplaySize(btnW, btnH)
+      .setOrigin(0.5)
+      // The hit area is the IMAGE's own bounds — an Image is measurable, unlike a
+      // Graphics or a Container, so this needs no manual size.
+      .setInteractive({ useHandCursor: true });
+
+    this.startPlayButton.on('pointerup', () => this.startGame());
+
+    // A slow breathing pulse so it reads as live. Applied to the CONTAINER'S child
+    // via a scale tween; the hit area scales with the image, which is fine because
+    // it never shrinks below the drawn size.
+    this.startPulse = this.tweens.add({
+      targets: this.startPlayButton,
+      scaleX: this.startPlayButton.scaleX * START.pulseScale,
+      scaleY: this.startPlayButton.scaleY * START.pulseScale,
+      duration: START.pulseMs,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    this.startScreen.add([guide, scrim, this.startPlayButton]);
+
+    // THE INTRO NARRATION. Its own Sound (not the shared voice handle) because it
+    // must be cut by Play, and it is the only thing playing before the game starts.
+    if (!isMuted() && this.cache.audio.exists('introVoice')) {
+      this.introSound = this.sound.add('introVoice', { volume: SFX.introVolume });
+      this.introSound.play();
+    }
+
+    // The board beneath is live, so its pieces must not respond while covered.
+    this.setBoardInteractive(false);
+  }
+
+  /**
+   * Play pressed: cut the narration, reveal the board, let it be played.
+   *
+   * The fade is on the CONTAINER, so the art, scrim and button go together and the
+   * fully-built round is simply uncovered beneath.
+   */
+  startGame() {
+    if (this.started) return;
+    this.started = true;
+
+    this.stopIntroVoice();
+
+    this.startPulse?.remove(false);
+    this.startScreen?.setAlpha(1);
+    this.tweens.add({
+      targets: this.startScreen,
+      alpha: 0,
+      duration: START.fadeOutMs,
+      ease: 'Sine.easeOut',
+      onComplete: () => {
+        this.startScreen?.setVisible(false);
+        this.startScreen?.destroy(true);
+        this.startScreen = null;
+        this.startPlayButton = null;
+      },
+    });
+
+    this.setBoardInteractive(true);
+
+    // Now that the board is visible, say what this round is asking for.
+    this.time.delayedCall(START.fadeOutMs, () => this.startPrompt());
+  }
+
+  stopIntroVoice() {
+    if (!this.introSound) return;
+    try {
+      this.introSound.stop();
+      this.introSound.destroy();
+    } catch {
+      // Already torn down (scene shutdown).
+    }
+    this.introSound = null;
+  }
+
+  /**
+   * Gates every play surface's input at once.
+   *
+   * Called with `false` while the start screen covers the board and `true` when it
+   * lifts. Every interactive object the board owns is registered here, so a new
+   * one added later is gated by adding it to this list rather than by remembering
+   * to disable it separately.
+   */
+  setBoardInteractive(enabled) {
+    const targets = [
+      ...Object.values(this.pieceViews).map((v) => v.hit),
+      ...Object.values(this.rocketViews).map((v) => v.hit),
+      // THE BUTTON'S CHILD `hit` RECT, not the Container.
+      //
+      // `buildGradientButton` returns a CONTAINER whose interactivity lives on a
+      // child rectangle (exposed as `hitRect`). Calling `setInteractive(...)` on a
+      // Container builds an input record with a hit AREA but no hit-area CALLBACK,
+      // and Phaser then throws `input.hitAreaCallback is not a function` from its
+      // hit test — on every pointer move, which kills the whole board.
+      this.checkButton?.hitRect,
+      this.novaHit,
+    ].filter(Boolean);
+
+    targets.forEach((obj) => {
+      // Toggle the EXISTING input record's flag rather than calling
+      // setInteractive/disableInteractive again. Both of those rebuild state, and
+      // rebuilding is what lost the hit-area/callback pairing in the first place.
+      if (obj.input) obj.input.enabled = enabled;
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -507,11 +667,32 @@ export default class GameScene extends BaseScene {
     const art = this.textures.get(NOVA.imageKey);
     this.novaBaseScale = NOVA.imageHeight / art.source[0].height;
 
+    // THE GLOW, built BEFORE the sprite so it paints underneath it. Hidden until a
+    // prompt actually starts speaking (see startPromptGlow).
+    this.novaGlowOuter = this.add
+      .circle(NOVA.emojiX, NOVA.emojiY, NOVA.glow.radius * NOVA.glow.outerScale, NOVA.glow.color, 0)
+      .setDepth(NOVA.glow.depth - 1);
+    this.novaGlowInner = this.add
+      .circle(NOVA.emojiX, NOVA.emojiY, NOVA.glow.radius, NOVA.glow.color, 0)
+      .setDepth(NOVA.glow.depth);
+
     this.nova = this.add
       .image(NOVA.emojiX, NOVA.emojiY, NOVA.imageKey)
       .setOrigin(0.5)
       .setScale(this.novaBaseScale)
       .setDepth(NOVA.depth);
+
+    // TAPPABLE — replay the round's prompt.
+    //
+    // The hit area is a generous square around the art, not the art's own pixels:
+    // the octopus has thin arms and a child aiming at the character should not have
+    // to hit them. A Rectangle is measurable, so its hit area is exactly its own
+    // bounds (see the Containers landmine in the porting notes).
+    this.novaHit = this.add
+      .rectangle(NOVA.emojiX, NOVA.emojiY, NOVA.imageHeight, NOVA.imageHeight, 0x000000, 0)
+      .setDepth(NOVA.depth + 1)
+      .setInteractive({ useHandCursor: true });
+    this.novaHit.on('pointerup', () => this.replayPrompt());
 
     this.startNovaIdle();
 
@@ -550,6 +731,101 @@ export default class GameScene extends BaseScene {
     // live apart: a round change is one clear + repopulate.
     this.cardBg = this.add.graphics().setDepth(CARD.depth);
     this.cardContent = this.add.container(0, 0).setDepth(CARD.depth + 1);
+  }
+
+  /**
+   * Starts this round's PROMPT, and lights the octopus while it plays.
+   *
+   * Called at the start of every round and again when the octopus is tapped. The
+   * glow is driven by the sequence's own completion callback rather than a timer,
+   * so it can never outlive the sentence it is describing — and a sequence whose
+   * last clip is missing still calls it.
+   */
+  startPrompt() {
+    // NOT BEHIND THE START SCREEN. Round 1 is built before Play is pressed, and its
+    // prompt would otherwise narrate the board while the guide art is still up —
+    // then be silent the moment the child can actually see it.
+    if (!this.started) return;
+
+    const steps = promptSequence(this.round);
+
+    this.startPromptGlow();
+    playSequence(this, steps, () => this.stopPromptGlow());
+  }
+
+  /** Replays the prompt from the octopus tap. Also re-lights the glow. */
+  replayPrompt() {
+    if (this.phase === 'complete') return;
+    this.startPrompt();
+  }
+
+  /**
+   * Fades the halo in and starts it breathing.
+   *
+   * The pulse tweens the INNER disc only, so the fade-in on both discs and the
+   * breathing on one cannot fight over the same property.
+   */
+  startPromptGlow() {
+    if (!this.novaGlowInner || !this.novaGlowOuter) return;
+
+    const { glow } = NOVA;
+
+    this.tweens.killTweensOf([this.novaGlowInner, this.novaGlowOuter]);
+    this.novaGlowInner.setScale(1).setFillStyle(glow.color, glow.innerAlpha);
+    this.novaGlowOuter.setFillStyle(glow.color, glow.outerAlpha);
+
+    this.novaGlowInner.setVisible(true);
+    this.novaGlowOuter.setVisible(true);
+
+    this.tweens.add({
+      targets: [this.novaGlowInner, this.novaGlowOuter],
+      alpha: 1,
+      duration: glow.fadeInMs,
+      ease: 'Sine.easeOut',
+    });
+
+    // The breathing pulse, on the inner disc so the outer stays a steady soft ring.
+    this.tweens.add({
+      targets: this.novaGlowInner,
+      scale: glow.pulseScale,
+      duration: glow.pulseMs / 2,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+  }
+
+  /** Fades the halo out and stops the pulse. */
+  stopPromptGlow() {
+    if (!this.novaGlowInner || !this.novaGlowOuter) return;
+
+    const { glow } = NOVA;
+
+    this.tweens.killTweensOf([this.novaGlowInner, this.novaGlowOuter]);
+    this.tweens.add({
+      targets: [this.novaGlowInner, this.novaGlowOuter],
+      alpha: 0,
+      duration: glow.fadeOutMs,
+      ease: 'Sine.easeOut',
+      onComplete: () => {
+        this.novaGlowInner.setVisible(false);
+        this.novaGlowOuter.setVisible(false);
+        this.novaGlowInner.setScale(1);
+      },
+    });
+  }
+
+  /**
+   * Keeps the glow glued to the sprite as it bobs.
+   *
+   * Called from the idle tween's update alongside the badge, because the glow is a
+   * separate object and would otherwise stay at the sprite's RESTING position.
+   */
+  positionNovaGlow() {
+    if (!this.nova) return;
+    this.novaGlowInner?.setPosition(this.nova.x, this.nova.y);
+    this.novaGlowOuter?.setPosition(this.nova.x, this.nova.y);
+    this.novaHit?.setPosition(this.nova.x, this.nova.y);
   }
 
   /**
@@ -639,8 +915,17 @@ export default class GameScene extends BaseScene {
       yoyo: true,
       repeat: -1,
       ease: 'Sine.easeInOut',
-      onUpdate: () => this.positionStreakBadge(),
+      // Both follow the bob from this one tween. Adding a second tween to carry a
+      // callback would fight this one and make the sprite stutter.
+      onUpdate: () => {
+        this.positionStreakBadge();
+        this.positionNovaGlow();
+      },
     });
+
+    // Seat the glow and the tap target on the reset position immediately, before
+    // the first tween tick.
+    this.positionNovaGlow();
   }
 
   shakeNova() {
@@ -1718,7 +2003,9 @@ export default class GameScene extends BaseScene {
       view.container.setAlpha(1);
       view.container.setScale(view.baseScale * PIECE.dragLiftScale);
     }
-    this.movePiece(session.id, target);
+    // `true` — this move came from a DRAG, so the rocket involved announces its new
+    // count. Every other movePiece caller leaves it false and stays silent.
+    this.movePiece(session.id, target, true, session.from);
   }
 
   /**
@@ -1876,8 +2163,15 @@ export default class GameScene extends BaseScene {
    * recomputed from `this.round.items` rather than patched incrementally. That is
    * what guarantees the numbers on screen and the data can never drift apart.
    */
-  movePiece(id, to) {
+  movePiece(id, to, speak = false, from = null) {
     this.round.items = this.round.items.map((it) => (it.id === id ? { ...it, location: to } : it));
+
+    // MOVING CARGO ENDS THE PROMPT. The child has understood the instruction and is
+    // acting on it, so the sentence must not talk over them — and whatever is said
+    // next is the count, not the instruction. This also clears the glow, which is
+    // tied to the sequence's completion.
+    this.stopPromptGlow();
+    stopVoice();
 
     const view = this.pieceViews[id];
     view?.container.setDepth(PIECE.liftDepth);
@@ -1888,6 +2182,37 @@ export default class GameScene extends BaseScene {
     // tween's end state.
     this.layoutAllPieces(true, id);
     this.refreshDerived();
+
+    // SPOKEN COUNT — only for DRAGS, hence the flag rather than an unconditional
+    // call. A round rebuild, a Check resolution and the undo path all move pieces
+    // internally, and none of those should talk.
+    if (speak) this.speakMovedCount(to, from);
+  }
+
+  /**
+   * Speaks the count of the rocket a drag just resolved INTO — or, when the piece
+   * left a rocket for the bay, the count of the rocket it came OUT of.
+   *
+   * ONE ROCKET PER GESTURE, the one whose number changed in the direction the child
+   * is looking at:
+   *
+   *   bay -> Red    speaks Red's new count
+   *   Red -> bay    speaks Red's new count (it went DOWN, and Red is the only rocket
+   *                 involved — staying silent would leave the child with no feedback
+   *                 at all for taking cargo back off)
+   *   Red -> Blue   speaks BLUE's new count ONLY. Naming Red too would describe a
+   *                 half of the screen the piece has already left.
+   */
+  speakMovedCount(to, from) {
+    if (to === LEFT || to === RIGHT) {
+      speakCount(this, to, countAt(this.round.items, to));
+      return;
+    }
+
+    // Destination is the bay: speak the rocket the piece came from, if any.
+    if (from === LEFT || from === RIGHT) {
+      speakCount(this, from, countAt(this.round.items, from));
+    }
   }
 
   onRocketTapped(side) {
@@ -1897,14 +2222,16 @@ export default class GameScene extends BaseScene {
     // resolved would also pull a second, unrelated piece into the rocket.
     if (this.isPointerLocked()) return;
 
-    // TAPPING A ROCKET DOES NOTHING.
+    // TAPPING A ROCKET SPEAKS ITS CURRENT COUNT.
     //
-    // It used to pull the next loose piece in, which — together with the bay tap —
-    // meant cargo could be loaded without ever aiming it at a rocket. Loading is
-    // now DRAG ONLY: the child picks a piece up in the bay and puts it where they
-    // mean it. `side` is left in the signature because the pointer handler passes
-    // it, and keeping it documents what this event was for.
-    void side;
+    // It no longer MOVES anything: it used to pull the next loose piece in, which —
+    // together with the bay tap — meant cargo could be loaded without ever aiming
+    // it at a rocket. Loading is DRAG ONLY.
+    //
+    // What is left is a readout: tap the rocket to hear "three red" again. That is
+    // the natural gesture for a child who has lost track of a count, and it costs
+    // nothing because the same sentence already plays after every drag.
+    speakCount(this, side, countAt(this.round.items, side));
   }
 
   onRocketPressed(side) {
@@ -2248,6 +2575,11 @@ export default class GameScene extends BaseScene {
     if (animateIn) {
       this.popIn(this.cardContent, { popFromScale: 0.94, popMs: 200, popEase: 'Sine.easeOut' });
     }
+
+    // THE PROMPT, every round. Round 1 is built before the scene is visible, so it
+    // is deferred one tick — otherwise the clip would start while the loading
+    // scene is still on screen and finish before the child sees the board.
+    this.time.delayedCall(0, () => this.startPrompt());
   }
 
   handleCheck() {
@@ -2461,6 +2793,10 @@ export default class GameScene extends BaseScene {
       // float over the results card.
       this.streakBadge,
       this.streakBadgeBg,
+      // The prompt glow and the tap target. The glow in particular must go: a
+      // lit octopus behind an opaque results card reads as a stuck animation.
+      this.novaGlowInner,
+      this.novaGlowOuter,
       this.scaleBlock,
       this.bayCount,
       this.bayEmptyText,
@@ -2487,6 +2823,8 @@ export default class GameScene extends BaseScene {
       v.thruster?.setVisible(false);
     });
     this.checkButton.setVisible(false);
+    // Disable the RECORD, not the object — see setBoardInteractive.
+    if (this.novaHit?.input) this.novaHit.input.enabled = false;
 
     const panel = this.add.container(this.scale.width / 2, COMPLETE.panelY);
 
@@ -2686,6 +3024,10 @@ export default class GameScene extends BaseScene {
     hit.on('pointerout', () => container.setScale(1));
 
     container.add([g, text, hit]);
+
+    // The hit rect is exposed on the container so input can be toggled on the
+    // thing that actually owns the hit area — see setBoardInteractive.
+    container.hitRect = hit;
 
     return container;
   }

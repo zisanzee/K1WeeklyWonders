@@ -62,35 +62,27 @@ export const CATEGORIES = [
     key: 'fruit',
     label: 'Fruit',
     items: [
-      { emoji: '\uD83C\uDF4E', name: 'apples', one: 'apple' }, // U+1F34E red apple
-      { emoji: '\uD83C\uDF4C', name: 'bananas', one: 'banana' }, // U+1F34C banana
-      // A single grape is real but never what a child pictures, so the plural is
-      // reused rather than printing "one grape".
-      { emoji: '\uD83C\uDF47', name: 'grapes', one: 'grapes' }, // U+1F347 grapes
-      { emoji: '\uD83C\uDF4A', name: 'oranges', one: 'orange' }, // U+1F34A tangerine
-      { emoji: '\uD83C\uDF53', name: 'strawberries', one: 'strawberry' }, // U+1F353 strawberry
-      { emoji: '\uD83C\uDF52', name: 'cherries', one: 'cherry' }, // U+1F352 cherries
-      { emoji: '\uD83C\uDF51', name: 'peaches', one: 'peach' }, // U+1F351 peach
-      { emoji: '\uD83C\uDF4B', name: 'lemons', one: 'lemon' }, // U+1F34B lemon
+      // `itemKey` IS THE AUDIO KEY STEM: the spoken clip is `prompt-<itemKey>`.
+      // It is deliberately separate from `name`, so renaming the on-screen plural
+      // can never silently detach a recorded clip, and a clip that does not exist
+      // yet simply leaves that round unvoiced rather than mis-voiced.
+      { itemKey: 'apples', emoji: '\uD83C\uDF4E', name: 'apples', one: 'apple' }, // U+1F34E red apple
+      { itemKey: 'bananas', emoji: '\uD83C\uDF4C', name: 'bananas', one: 'banana' }, // U+1F34C banana
+      { itemKey: 'oranges', emoji: '\uD83C\uDF4A', name: 'oranges', one: 'orange' }, // U+1F34A tangerine
+      { itemKey: 'strawberries', emoji: '\uD83C\uDF53', name: 'strawberries', one: 'strawberry' }, // U+1F353 strawberry
+      { itemKey: 'peaches', emoji: '\uD83C\uDF51', name: 'peaches', one: 'peach' }, // U+1F351 peach
+      { itemKey: 'lemons', emoji: '\uD83C\uDF4B', name: 'lemons', one: 'lemon' }, // U+1F34B lemon
     ],
   },
   {
     key: 'vegetable',
     label: 'Veggies',
     items: [
-      { emoji: '\uD83E\uDD55', name: 'carrots', one: 'carrot' }, // U+1F955 carrot
-      { emoji: '\uD83C\uDF45', name: 'tomatoes', one: 'tomato' }, // U+1F345 tomato
-      { emoji: '\uD83E\uDD66', name: 'broccoli', one: 'broccoli' }, // U+1F966 broccoli
-      // Uncountable, so one cob is just "corn".
-      { emoji: '\uD83C\uDF3D', name: 'corn', one: 'corn' }, // U+1F33D ear of maize
-      { emoji: '\uD83E\uDDC4', name: 'garlic', one: 'garlic' }, // U+1F9C4 garlic (NOT U+1F9C5, which is an onion)
-      { emoji: '\uD83E\uDD52', name: 'cucumbers', one: 'cucumber' }, // U+1F952 cucumber (NOT U+1F96C, a leafy green)
-      { emoji: '\uD83C\uDF46', name: 'eggplants', one: 'eggplant' }, // U+1F346 aubergine
-      // WAS peas 🫑 — that code point is a BELL PEPPER. The real pea pod, U+1FADB,
-      // is Emoji 15.0 (2022) and shows as an empty box on older school devices, so
-      // this is a potato instead: Emoji 3.0, renders everywhere, and a discrete
-      // object reads better for counting than a pod does.
-      { emoji: '\uD83E\uDD54', name: 'potatoes', one: 'potato' }, // U+1F954 potato
+      { itemKey: 'carrots', emoji: '\uD83E\uDD55', name: 'carrots', one: 'carrot' }, // U+1F955 carrot
+      { itemKey: 'tomatoes', emoji: '\uD83C\uDF45', name: 'tomatoes', one: 'tomato' }, // U+1F345 tomato
+      { itemKey: 'cucumbers', emoji: '\uD83E\uDD52', name: 'cucumbers', one: 'cucumber' }, // U+1F952 cucumber (NOT U+1F96C, a leafy green)
+      { itemKey: 'eggplants', emoji: '\uD83C\uDF46', name: 'eggplants', one: 'eggplant' }, // U+1F346 aubergine
+      { itemKey: 'potatoes', emoji: '\uD83E\uDD54', name: 'potatoes', one: 'potato' }, // U+1F954 potato
     ],
   },
 ];
@@ -103,6 +95,32 @@ export const CATEGORIES = [
  */
 export function itemName(item, count) {
   return count === 1 ? item.one : item.name;
+}
+
+/**
+ * The ORDERED list of audio keys that speaks a round's prompt:
+ *
+ *   "Farmer Finn needs"  ->  the number word  ->  the item
+ *
+ * Returned as keys only — this module has no Phaser dependency, so it cannot know
+ * which clips actually downloaded. The voice player skips any key the cache does
+ * not have, which is what lets a round whose item clip is missing still speak
+ * "... needs three" instead of going silent or stalling mid-sentence.
+ *
+ * Keys follow the two shared naming schemes and must stay in step with assets.js:
+ *   prompt-farmer-finn-needs   this game's phrase clip
+ *   voice-<word>               the shared number words (@/phaser/common/numbersVoice)
+ *   prompt-<itemKey>           this game's per-item clip
+ */
+export function promptClips(round) {
+  const numberWord = NUMBER_WORDS[round.target];
+  const numberKey = numberWord && round.target >= 1 ? `voice-${numberWord}` : null;
+
+  // The item clip is only spoken at ONE or MORE, never at zero — and the target is
+  // always 1..10, so there is no zero case to guard against here.
+  const itemKey = round.item.itemKey ? `prompt-${round.item.itemKey}` : null;
+
+  return ['prompt-farmer-finn-needs', numberKey, itemKey].filter(Boolean);
 }
 
 // Where an item is. The basket is the only scored location; a round's items all

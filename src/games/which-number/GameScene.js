@@ -56,6 +56,7 @@ import {
   SFX,
   SKY,
   SLIDER,
+  START_SCREEN,
 } from '@/games/which-number/tuning';
 
 const FONT = 'Fredoka, sans-serif';
@@ -81,7 +82,9 @@ export default class GameScene extends BaseScene {
     this.mistakes = 0;
     this.hasErred = false;
     this.answered = false;
-    this.phase = 'playing';
+    // 'intro' until the start screen is dismissed. Nothing below plays, and no
+    // answer or step can register, while this is not 'playing'.
+    this.phase = 'intro';
     this.completePanel = null;
     this.stripTween = null;
     this.startTime = this.time.now;
@@ -90,25 +93,182 @@ export default class GameScene extends BaseScene {
     this.highlighted = this.round.reference;
     this.scrollX = 0;
 
+    // The voice player reports every transition into/out of speaking, which is
+    // what drives the "Ollie is talking" halo highlight.
+    this.voice = createVoicePlayer(this, {
+      onSpeakingChange: (speaking) => this.setOllieSpeaking(speaking),
+    });
+
+    // THE START SCREEN IS BUILT FIRST AND COVERS EVERYTHING. The sea is painted
+    // underneath so the fade-out dissolves into the game rather than into a bare
+    // canvas, but the HUD, Ollie, the slider and the answers are NOT built until
+    // Play is pressed — that keeps the first frame cheap and guarantees nothing
+    // behind the card can take input.
     this.buildBackdrop();
-    this.buildHud();
-    this.buildOllie();
-    this.buildSlider();
-    this.buildAnswerRow();
-    this.buildVignette();
-
-    this.voice = createVoicePlayer(this);
-    ensureBgMusic(this, SFX.bgMusicVolume);
-
-    this.refreshRound(true);
+    this.buildStartScreen();
 
     // A sentence must not keep talking after the player has tapped Home, or
     // after a restart mid-sentence. This tears down only the SCENE's own state:
     // the 'whichnumber-home' listener belongs to Game.jsx and must survive a
     // restart, or the Home button would be dead for every replay.
     this.events.once('shutdown', () => {
+      this.stopIntroVoice();
       this.voice?.destroy();
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // START SCREEN — the fullscreen instructions card plus the play button.
+  //
+  // It owns its own voice line (`introVoice`), which is a ONE-SHOT Sound that is
+  // stopped explicitly on Play rather than handed to the voice player: the
+  // player's queue is used for in-round lines and cancels itself whenever the
+  // first question is spoken, which would cut this off for the wrong reason.
+  // ---------------------------------------------------------------------------
+  buildStartScreen() {
+    const { width: W, height: H } = this.scale;
+
+    // The card COVERS the canvas. `Scale.COVER` semantics are computed by hand
+    // because the image's aspect rarely matches 720x1080: take the larger of the
+    // two scale factors so it always fills, with no letterbox bars.
+    this.startImage = this.add.image(W / 2, H / 2, START_SCREEN.imageKey).setDepth(START_SCREEN.depth);
+
+    const frame = this.textures.getFrame(START_SCREEN.imageKey);
+    const cover = Math.max(W / frame.width, H / frame.height);
+    this.startImage.setScale(cover);
+
+    // The play button, centred horizontally towards the bottom of the card.
+    const buttonY = H * START_SCREEN.buttonYFrac;
+
+    // A soft drop shadow, so the button separates from the busy card art.
+    this.startButtonShadow = this.add
+      .ellipse(
+        W / 2,
+        buttonY + START_SCREEN.shadowDrop,
+        START_SCREEN.shadowBlurPx * 4,
+        START_SCREEN.shadowBlurPx,
+        0x000000,
+        START_SCREEN.shadowAlpha
+      )
+      .setDepth(START_SCREEN.buttonDepth);
+
+    this.startButton = this.add
+      .image(W / 2, buttonY, START_SCREEN.buttonKey)
+      .setDepth(START_SCREEN.buttonDepth);
+
+    // Sized from the art's own height, exactly like Ollie — never displayHeight,
+    // which a tween would clobber.
+    const btnFrame = this.textures.getFrame(START_SCREEN.buttonKey);
+    this.startButtonScale = START_SCREEN.buttonHeight / btnFrame.height;
+    this.startButton.setScale(this.startButtonScale);
+
+    // A gentle pulse so the button reads as the thing to press.
+    this.tweens.add({
+      targets: this.startButton,
+      scaleX: this.startButtonScale * START_SCREEN.pulseScale,
+      scaleY: this.startButtonScale * START_SCREEN.pulseScale,
+      duration: START_SCREEN.pulseMs / 2,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.easeInOut',
+    });
+
+    // A generous tap target over the button — the art is the cue, the rectangle
+    // is the target, so a child does not have to hit the graphic precisely.
+    const hitW = this.startButton.displayWidth * 1.25;
+    const hitH = this.startButton.displayHeight * 1.45;
+    this.startButtonHit = this.add
+      .rectangle(W / 2, buttonY, hitW, hitH, 0x000000, 0)
+      .setDepth(START_SCREEN.buttonDepth + 1)
+      .setInteractive({ useHandCursor: true });
+    this.startButtonHit.on('pointerup', () => this.beginPlay());
+
+    // MUSIC STARTS HERE, ON THE START SCREEN — not when Play is pressed.
+    // ensureBgMusic() reuses any existing bgMusic Sound and defers play() until
+    // the AudioContext unlocks, so this is safe even if the browser blocks
+    // autoplay before a gesture: it simply begins on the first tap.
+    ensureBgMusic(this, SFX.bgMusicVolume);
+
+    this.playIntroVoice();
+  }
+
+  // Plays the welcome line. Deliberately fire-and-forget: if the browser blocks
+  // autoplay before any gesture the clip simply does not play, which is harmless
+  // because the card already states everything in words.
+  playIntroVoice() {
+    if (this.sound.mute || !this.cache.audio.exists(START_SCREEN.voiceKey)) return;
+    this.introVoice = this.sound.add(START_SCREEN.voiceKey, {
+      volume: START_SCREEN.voiceVolume,
+    });
+    this.introVoice.once('complete', () => {
+      this.introVoice?.destroy();
+      this.introVoice = null;
+    });
+    this.introVoice.play();
+  }
+
+  stopIntroVoice() {
+    if (!this.introVoice) return;
+    this.introVoice.stop();
+    this.introVoice.destroy();
+    this.introVoice = null;
+  }
+
+  /**
+   * Play was pressed: cut the intro line, fade the card away, then build the
+   * actual game underneath.
+   *
+   * The play surfaces are built HERE rather than in create() so that nothing
+   * behind the start screen exists to take a stray tap, and so the first frame
+   * is only as expensive as the sea plus one image.
+   */
+  beginPlay() {
+    if (this.phase !== 'intro') return;
+
+    // The tappable target goes first, so a double tap during the fade cannot
+    // restart anything.
+    this.startButtonHit?.disableInteractive();
+    this.tweens.killTweensOf(this.startButton);
+
+    // CUT THE INTRO LINE IMMEDIATELY — it is explaining the game, and the game is
+    // now starting under it.
+    this.stopIntroVoice();
+
+    // Build the play surfaces, then populate round 1 BEFORE the fade runs, so the
+    // card dissolves onto a fully drawn board instead of an empty sea.
+    //
+    // refreshRound() sets `phase = 'playing'` itself, which is what allows the
+    // first question to be spoken while the card is still fading. That is
+    // deliberate: the fade is under half a second and the alternative is a
+    // silent, static gap after the child has already pressed Play.
+    // The music is NOT started here — it is already running from the start
+    // screen (see buildStartScreen), and ensureBgMusic() reuses the same Sound,
+    // so calling it again would only re-assert the volume for no benefit.
+    this.buildGame();
+    this.refreshRound(true);
+
+    const targets = [this.startImage, this.startButton, this.startButtonShadow].filter(Boolean);
+    this.tweens.add({
+      targets,
+      alpha: 0,
+      duration: START_SCREEN.fadeMs,
+      ease: 'Sine.easeInOut',
+      onComplete: () => {
+        targets.forEach((t) => t.destroy());
+        this.startImage = null;
+        this.startButton = null;
+        this.startButtonShadow = null;
+      },
+    });
+  }
+
+  // Builds the play surfaces. Extracted so the start screen can defer it.
+  buildGame() {
+    this.buildHud();
+    this.buildOllie();
+    this.buildSlider();
+    this.buildAnswerRow();
+    this.buildVignette();
   }
 
   // ---------------------------------------------------------------------------
@@ -351,10 +511,13 @@ export default class GameScene extends BaseScene {
     // A two-ring spotlight, so it reads as a character on a stage rather than a
     // sprite dropped onto a gradient. The outer ring is wider and fainter,
     // which is what gives the light a soft edge instead of a hard disc.
-    this.add
+    //
+    // Both are KEPT as references: they brighten while a voice line is playing,
+    // which is the "Ollie is talking" cue (see setOllieSpeaking).
+    this.ollieHaloOuter = this.add
       .circle(cx, OLLIE.y, OLLIE.haloRadius * OLLIE.haloOuterScale, OLLIE.haloColor, OLLIE.haloOuterAlpha)
       .setDepth(OLLIE.depth - 2);
-    this.add
+    this.ollieHalo = this.add
       .circle(cx, OLLIE.y, OLLIE.haloRadius, OLLIE.haloColor, OLLIE.haloAlpha)
       .setDepth(OLLIE.depth - 1);
 
@@ -387,8 +550,117 @@ export default class GameScene extends BaseScene {
 
     this.startOllieIdle();
 
+    // TAPPING OLLIE REPLAYS THE QUESTION. A dedicated pad rather than making the
+    // image interactive: the sprite is rotated and scaled by the idle tweens, so
+    // its hit area would move with them and a child would be chasing it.
+    const padW = this.ollie.displayWidth * OLLIE.tapPadScale;
+    const padH = this.ollie.displayHeight * OLLIE.tapPadScale;
+    this.ollieTapPad = this.add
+      .rectangle(cx, OLLIE.y, padW, padH, 0x000000, 0)
+      .setDepth(OLLIE.depth + 2)
+      .setInteractive({ useHandCursor: true });
+    this.ollieTapPad.on('pointerup', () => this.replayPrompt());
+
     this.bubbleBg = this.add.graphics().setDepth(OLLIE.depth);
     this.bubbleParts = this.add.container(0, 0).setDepth(OLLIE.depth + 1);
+  }
+
+  /**
+   * ANIMATES the halo while Ollie is speaking.
+   *
+   * Driven by the VOICE PLAYER, not by a per-round timer, so it is exactly as
+   * long as the audio: it starts when the first clip of a line begins and stops
+   * when the queue drains, when a line is cancelled (answering mid-prompt), or
+   * when a clip fails to load. It also covers the result, wrong and completion
+   * lines, because "is Ollie talking" is the question the cue answers.
+   *
+   * Two beats, deliberately:
+   *   1. a short FADE UP to the bright, warm state, so the change is noticed
+   *   2. then a continuous PULSE between the bright value and a slightly
+   *      dimmer floor, so the glow breathes with the voice for as long as the
+   *      line runs
+   *
+   * A static brighter disc was easy to miss next to Ollie's own idle motion.
+   */
+  setOllieSpeaking(speaking) {
+    if (!this.ollieHalo || !this.ollieHaloOuter) return;
+
+    [this.ollieHalo, this.ollieHaloOuter].forEach((h) => this.tweens.killTweensOf(h));
+
+    if (!speaking) {
+      // Back to rest: fade from wherever the pulse left the alpha, then settle.
+      this.tweens.add({
+        targets: this.ollieHalo,
+        alpha: OLLIE.haloAlpha,
+        duration: OLLIE.speakHaloFadeMs,
+        ease: 'Sine.easeInOut',
+      });
+      this.tweens.add({
+        targets: this.ollieHaloOuter,
+        alpha: OLLIE.haloOuterAlpha,
+        duration: OLLIE.speakHaloFadeMs,
+        ease: 'Sine.easeInOut',
+      });
+
+      // The colour returns to neutral at the same time. A tint can only darken,
+      // so this is a fill-style change, which is why the halo is a Circle and
+      // not an Image.
+      this.ollieHalo.setFillStyle(OLLIE.haloColor, 1);
+      return;
+    }
+
+    // ---- SPEAKING ----
+    this.ollieHalo.setFillStyle(OLLIE.speakHaloColor, 1);
+
+    // Beat 1: rise to the bright state.
+    this.tweens.add({
+      targets: this.ollieHalo,
+      alpha: OLLIE.speakHaloAlpha,
+      duration: OLLIE.speakHaloFadeMs,
+      ease: 'Sine.easeInOut',
+    });
+    this.tweens.add({
+      targets: this.ollieHaloOuter,
+      alpha: OLLIE.speakHaloOuterAlpha,
+      duration: OLLIE.speakHaloFadeMs,
+      ease: 'Sine.easeInOut',
+    });
+
+    // Beat 2: the pulse, started AFTER the rise so the first breath is not
+    // swallowed by the fade. `from` seeds it at the bright value so it dims
+    // out of the fade rather than jumping.
+    this.time.delayedCall(OLLIE.speakHaloFadeMs, () => {
+      // Guard: the line may already have ended while the fade was running.
+      if (!this.voice?.isSpeaking()) return;
+
+      this.tweens.add({
+        targets: this.ollieHalo,
+        alpha: { from: OLLIE.speakHaloAlpha, to: OLLIE.speakPulseAlpha },
+        duration: OLLIE.speakPulseMs,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+      this.tweens.add({
+        targets: this.ollieHaloOuter,
+        alpha: { from: OLLIE.speakHaloOuterAlpha, to: OLLIE.speakPulseOuterAlpha },
+        duration: OLLIE.speakPulseMs,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+    });
+  }
+
+  /**
+   * Replays the current question. Bound to a tap on Ollie.
+   *
+   * Only in 'playing': during the correct-answer window the child is watching
+   * the confirmation, and re-asking the question under it would be confusing.
+   */
+  replayPrompt() {
+    if (this.phase !== 'playing') return;
+    this.voice?.speakPrompt(this.round);
   }
 
   /**
@@ -1443,9 +1715,22 @@ export default class GameScene extends BaseScene {
     // The play surfaces are HIDDEN rather than destroyed: `scene.restart()` is
     // what rebuilds them for Play again, and a hidden object costs nothing while
     // the card is up.
-    [this.windowImage, this.bubbleBg, this.bubbleParts, this.ollie, this.vignette]
+    // The halos and the tap pad go with Ollie: a pad left live behind the card
+    // would still swallow taps aimed at the Play again button.
+    [
+      this.windowImage,
+      this.bubbleBg,
+      this.bubbleParts,
+      this.ollie,
+      this.ollieHalo,
+      this.ollieHaloOuter,
+      this.vignette,
+    ]
       .filter(Boolean)
       .forEach((obj) => obj.setVisible(false));
+
+    this.ollieTapPad?.disableInteractive();
+    this.setOllieSpeaking(false);
     this.answerPills.forEach((pill) => pill.container.setVisible(false));
     this.highlight?.container.setVisible(false);
     this.arrowLeft?.container.setVisible(false);
