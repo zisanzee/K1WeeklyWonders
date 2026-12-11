@@ -73,6 +73,9 @@ export const GAME_REGISTRY = [
     load: () => import('@/games/count-and-win/GamePage'),
   },
   {
+    // `key`, `slug`, `route` and `progressKey` are IDENTITY and never change.
+    // The game was rebuilt on Phaser (GamePage.jsx) but kept the same identity,
+    // so saved play sessions and existing unlock rows still resolve.
     key: '2',
     slug: 'comparing-quantities',
     route: '/90365',
@@ -89,7 +92,7 @@ export const GAME_REGISTRY = [
       gradient: 'linear-gradient(135deg, #88DAFF 0%, #4AA8FF 55%, #5B7CFF 100%)',
       ring: 'ring-[#D9F2FF]',
     },
-    load: () => import('@/games/comparing-quantities/Game'),
+    load: () => import('@/games/comparing-quantities/GamePage'),
   },
   {
     // `key`, `slug`, `route` and `progressKey` are IDENTITY and never change.
